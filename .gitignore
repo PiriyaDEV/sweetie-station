@@ -26,3 +26,6 @@ dist-ssr
 .netlify
 
 .env
+
+# Local JSON snapshots contain customer/order data; never commit them.
+/backups/replace-excel/

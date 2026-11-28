@@ -1,5 +1,3 @@
-import { orderImages } from './orderImages'
-
 export type SheetDefinition = {
   id: string
   gid: string
@@ -194,7 +192,7 @@ function imagesFromCell(value: string) {
   return [value]
 }
 
-export function parseOrdersPage(csv: string, sheet: SheetDefinition, offset = 0, parserState?: SheetOrderParserState, pageSize = 120): SheetOrderPage {
+export function parseOrdersPage(csv: string, _sheet: SheetDefinition, offset = 0, parserState?: SheetOrderParserState, pageSize = 120): SheetOrderPage {
   const rows = parseCsv(csv)
   if (rows.length === 0) return { orders: [], hasMore: false, nextOffset: null }
 
@@ -296,9 +294,7 @@ export function parseOrdersPage(csv: string, sheet: SheetDefinition, offset = 0,
       costRMB: costRMBText ? numberFromCell(costRMBText) : null,
       costTHB: costText ? numberFromCell(costText) : null,
       imageName: cell(row, column.imageName) || undefined,
-      images: cell(row, column.imageData)
-        ? imagesFromCell(cell(row, column.imageData))
-        : orderImages[sheet.id]?.[String(rowNumber)] ?? [],
+      images: imagesFromCell(cell(row, column.imageData)),
       attributes,
     }
     currentOrder.lines.push(line)
@@ -323,8 +319,8 @@ export function parseOrdersPage(csv: string, sheet: SheetDefinition, offset = 0,
   }
 }
 
-export function parseOrdersFromCsv(csv: string, sheet: SheetDefinition): SheetOrder[] {
-  return parseOrdersPage(csv, sheet, 0, undefined, Number.MAX_SAFE_INTEGER).orders
+export function parseOrdersFromCsv(csv: string, _sheet: SheetDefinition): SheetOrder[] {
+  return parseOrdersPage(csv, _sheet, 0, undefined, Number.MAX_SAFE_INTEGER).orders
 }
 
 async function fetchCsvWithRetry(url: string, signal?: AbortSignal) {

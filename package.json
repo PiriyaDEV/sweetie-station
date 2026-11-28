@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "dev:vite": "vite",
     "dev:mock": "MOCK_API=1 vite --port 5199",
-    "test:flows": "node --test tests/*.test.mjs"
+    "test:flows": "node --test tests/*.test.mjs",
+    "replace:excel": "node --env-file=.env scripts/replace-excel.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.8",
