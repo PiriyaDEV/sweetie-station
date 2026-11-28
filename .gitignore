@@ -29,3 +29,6 @@ dist-ssr
 
 # Local JSON snapshots contain customer/order data; never commit them.
 /backups/replace-excel/
+# Python helper artifacts
+__pycache__/
+*.py[cod]

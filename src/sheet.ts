@@ -1,3 +1,5 @@
+import { GENERATED_SHEETS } from './sheets.generated'
+
 export type SheetDefinition = {
   id: string
   gid: string
@@ -80,18 +82,7 @@ export type SheetDataState = {
   loadMoreError?: string
 }
 
-export const SHEETS: SheetDefinition[] = [
-  { id: 'may', gid: '246786947', titleKey: 'sheets.may', kind: 'sales', monthKey: 'may', year: 2026 },
-  { id: 'june', gid: '2065480441', titleKey: 'sheets.june', kind: 'sales', monthKey: 'june', year: 2026 },
-  { id: 'haul-jul', gid: '767554552', titleKey: 'sheets.haulJul', kind: 'haul', monthKey: 'july', year: 2026 },
-  { id: 'july', gid: '1487621265', titleKey: 'sheets.july', kind: 'sales', monthKey: 'july', year: 2026 },
-  { id: 'aug', gid: '1083277464', titleKey: 'sheets.aug', kind: 'sales', monthKey: 'aug', year: 2026 },
-  { id: 'sep', gid: '1314167799', titleKey: 'sheets.sep', kind: 'sales', monthKey: 'sep', year: 2026 },
-  { id: 'haul-sep', gid: '51699199', titleKey: 'sheets.haulSep', kind: 'haul', monthKey: 'sep', year: 2026 },
-  { id: 'oct', gid: '1666163539', titleKey: 'sheets.oct', kind: 'sales', monthKey: 'oct', year: 2026 },
-  { id: 'nov', gid: '402607796', titleKey: 'sheets.nov', kind: 'sales', monthKey: 'nov', year: 2026 },
-  { id: 'dec', gid: '905302264', titleKey: 'sheets.dec', kind: 'sales', monthKey: 'dec', year: 2026 },
-]
+export const SHEETS: SheetDefinition[] = GENERATED_SHEETS
 
 const SHEET_PAGE_CACHE_TTL_MS = 10_000
 const SHEET_PAGE_CACHE_MAX_ENTRIES = 240
@@ -199,7 +190,10 @@ export function parseOrdersPage(csv: string, _sheet: SheetDefinition, offset = 0
   const headers = rows[0].map((header) => header.trim())
   const column = {
     date: findHeaderIndex(headers, ['วันที่']),
-    lineName: findHeaderIndex(headers, ['ชื่อไลน์']),
+    lineName: (() => {
+      const lineNameIndex = findHeaderIndex(headers, ['ชื่อไลน์'])
+      return lineNameIndex >= 0 ? lineNameIndex : headers.findIndex((header) => normalizedHeader(header) === 'ชื่อ')
+    })(),
     lineUserId: findHeaderIndex(headers, ['Sweetie LINE User ID']),
     customerName: findHeaderIndex(headers, ['ชื่อจริง', 'ชื่อลูกค้า']),
     itemName: findHeaderIndex(headers, ['รายการ']),
@@ -212,6 +206,7 @@ export function parseOrdersPage(csv: string, _sheet: SheetDefinition, offset = 0
     costRMB: findHeaderIndex(headers, ['ต้นทุน(RMB)', 'ต้นทุน(หยวน)', 'ค่าสินค้า(Y)', 'ราคาจีน']),
     orderId: findHeaderIndex(headers, ['Sweetie Order ID']),
     imageData: findHeaderIndex(headers, ['Sweetie Image Data']),
+    image: findHeaderIndex(headers, ['รูป']),
     imageName: findHeaderIndex(headers, ['Sweetie Image Name']),
     exchangeRate: findHeaderIndex(headers, ['Sweetie Exchange Rate']),
     campaign: findHeaderIndex(headers, ['Sweetie Campaign']),
@@ -294,7 +289,7 @@ export function parseOrdersPage(csv: string, _sheet: SheetDefinition, offset = 0
       costRMB: costRMBText ? numberFromCell(costRMBText) : null,
       costTHB: costText ? numberFromCell(costText) : null,
       imageName: cell(row, column.imageName) || undefined,
-      images: imagesFromCell(cell(row, column.imageData)),
+      images: imagesFromCell(cell(row, column.imageData) || cell(row, column.image)),
       attributes,
     }
     currentOrder.lines.push(line)

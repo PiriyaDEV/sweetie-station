@@ -1,8 +1,12 @@
 import { createSign, randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { execFile } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
+import { renderGeneratedCatalog, transformMasterSheets } from './sheet-transform.mjs'
 
 const SOURCE_SPREADSHEET_ID = '1rCwTpxSX0dCoqa7qFBaVEOGGcpmkyVZkWbECbDNlp6s'
 const TARGET_SPREADSHEET_ID = '1Y5z_jWtQd5-dxG_hWQlHYWNWtR4giR6k8tAwpmqRF5w'
@@ -19,6 +23,8 @@ const SCOPE = 'https://www.googleapis.com/auth/spreadsheets'
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const BACKUP_DIR = resolve(REPO_ROOT, 'backups', 'replace-excel')
 const BACKUP_ROW_CHUNK_SIZE = 500
+const IMAGE_CELL_LIMIT = 48_000
+const execFileAsync = promisify(execFile)
 
 function normalizeSheetName(name) {
   return String(name ?? '').trim().toLocaleLowerCase('en-US')
@@ -240,9 +246,11 @@ async function replaceTabs(sheetsRequest, source, target, plan) {
   }
 
   const renameRequests = []
+  const copiedSheets = []
   for (const sourceSheet of plan.sourceToCopy) {
     const copied = await copySheet(sheetsRequest, source.id, sourceSheet.sheetId, target.id)
     if (!Number.isInteger(copied.sheetId)) throw new Error(`Could not copy master tab “${sourceSheet.title}”.`)
+    copiedSheets.push({ ...sourceSheet, sheetId: String(copied.sheetId) })
     renameRequests.push({
       updateSheetProperties: {
         properties: { sheetId: copied.sheetId, title: sourceSheet.title },
@@ -253,9 +261,157 @@ async function replaceTabs(sheetsRequest, source, target, plan) {
   if (renameRequests.length) await batchUpdate(sheetsRequest, target.id, renameRequests)
 
   await batchUpdate(sheetsRequest, target.id, [{ deleteSheet: { sheetId: markerId } }])
+  return copiedSheets
 }
 
-function printPlan(source, target, plan) {
+function normalizedTitleKey(title) {
+  return String(title ?? '').trim().toLocaleLowerCase('th-TH').replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function normalizedHeaderKey(value) {
+  return String(value ?? '').trim().toLocaleLowerCase('th-TH').replace(/[\s()（）]/g, '')
+}
+
+async function extractMasterImages() {
+  const preExtractedPath = process.env.SWEETIE_MASTER_IMAGE_MAP_FILE
+  if (preExtractedPath) {
+    const extracted = JSON.parse(await readFile(preExtractedPath, 'utf8'))
+    if (!Array.isArray(extracted.sheets)) throw new Error('Image map file is invalid.')
+    return extracted
+  }
+  const workbookPath = process.env.SWEETIE_MASTER_XLSX_FILE
+  if (!workbookPath) {
+    throw new Error('Set SWEETIE_MASTER_XLSX_FILE to a fresh XLSX export of the master sheet so embedded images can be extracted.')
+  }
+  const tempDir = await mkdtemp(join(tmpdir(), 'sweetie-image-transform-'))
+  const outputPath = join(tempDir, 'images.json')
+  try {
+    const { stdout } = await execFileAsync('python3', [
+      resolve(REPO_ROOT, 'scripts', 'extract-sheet-images.py'),
+      workbookPath,
+      outputPath,
+    ], { maxBuffer: 1024 * 1024 })
+    if (stdout.trim()) console.log(`Embedded image extraction: ${stdout.trim()}`)
+    const extracted = JSON.parse(await readFile(outputPath, 'utf8'))
+    if (!Array.isArray(extracted.sheets)) throw new Error('Image extractor returned an invalid result.')
+    return extracted
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Unknown image extraction error.'
+    throw new Error(`Could not extract images from the master XLSX export. ${detail}`)
+  } finally {
+    await rm(tempDir, { recursive: true, force: true })
+  }
+}
+
+function findExtractedImages(extracted, sheetTitle) {
+  const key = normalizedTitleKey(sheetTitle)
+  return extracted.sheets.find((sheet) => normalizedTitleKey(sheet.title) === key) || null
+}
+
+async function transformCopiedTabsForApp(sheetsRequest, spreadsheetId, copiedSheets, appDefinitions, extractedImages) {
+  const definitionsByGid = new Map(appDefinitions.map((definition) => [String(definition.gid), definition]))
+  const appTabs = copiedSheets.filter((sheet) => definitionsByGid.has(String(sheet.sheetId)))
+  const insertRequests = []
+  const headerRequests = []
+  const imageWriteJobs = []
+  const imageSummary = { transformedTabs: 0, imageCells: 0, imageObjects: 0 }
+
+  for (const sheet of appTabs) {
+    const definition = definitionsByGid.get(String(sheet.sheetId))
+    const mediaSheet = findExtractedImages(extractedImages, sheet.title)
+    const headers = mediaSheet?.headers || []
+    const originalColumnCount = Math.max(1, Number(sheet.gridProperties?.columnCount) || headers.length || 1)
+    const originalItemColumn = headers.findIndex((header) => normalizedHeaderKey(header) === 'รายการ')
+    const itemColumn = originalItemColumn >= 0 ? originalItemColumn : Math.min(3, originalColumnCount - 1)
+    const helperHeaderColumn = headers.findIndex((header) => normalizedHeaderKey(header) === 'sweetieimagedata')
+    const helperColumn = helperHeaderColumn >= 0
+      ? helperHeaderColumn + (helperHeaderColumn >= itemColumn ? 1 : 0)
+      : originalColumnCount + 1
+
+    insertRequests.push({
+      insertDimension: {
+        range: { sheetId: Number(sheet.sheetId), dimension: 'COLUMNS', startIndex: itemColumn, endIndex: itemColumn + 1 },
+        inheritFromBefore: false,
+      },
+    })
+    if (helperHeaderColumn < 0) {
+      insertRequests.push({
+        insertDimension: {
+          range: { sheetId: Number(sheet.sheetId), dimension: 'COLUMNS', startIndex: originalColumnCount + 1, endIndex: originalColumnCount + 2 },
+          inheritFromBefore: true,
+        },
+      })
+    }
+
+    const updatedImageColumns = Object.keys(mediaSheet?.imageColumns || {})
+      .map(Number)
+      .filter((column) => Number.isInteger(column) && column > 0)
+      .map((column) => column - 1 + (column - 1 >= itemColumn ? 1 : 0))
+      .sort((a, b) => a - b)
+    const headerValues = new Map([[itemColumn, 'รายการ'], [helperColumn, 'Sweetie Image Data']])
+    if (originalItemColumn >= 0) headerValues.set(originalItemColumn + 1, 'รูป')
+    else {
+      let imageLabel = 1
+      for (const imageColumn of updatedImageColumns) {
+        const originalColumn = imageColumn - (imageColumn >= itemColumn + 1 ? 1 : 0)
+        if (!String(headers[originalColumn] ?? '').trim()) {
+          headerValues.set(imageColumn, imageLabel === 1 ? 'รูป' : `รูป ${imageLabel}`)
+          imageLabel += 1
+        }
+      }
+    }
+
+    for (const [columnIndex, value] of headerValues) {
+      headerRequests.push({
+        updateCells: {
+          range: {
+            sheetId: Number(sheet.sheetId), startRowIndex: 0, endRowIndex: 1,
+            startColumnIndex: columnIndex, endColumnIndex: columnIndex + 1,
+          },
+          rows: [{ values: [{ userEnteredValue: { stringValue: value } }] }],
+          fields: 'userEnteredValue',
+        },
+      })
+    }
+    headerRequests.push({
+      updateDimensionProperties: {
+        range: { sheetId: Number(sheet.sheetId), dimension: 'COLUMNS', startIndex: helperColumn, endIndex: helperColumn + 1 },
+        properties: { hiddenByUser: true },
+        fields: 'hiddenByUser',
+      },
+    })
+
+    const rows = mediaSheet?.imagesByRow || {}
+    const data = Object.entries(rows).map(([rowNumber, imageUrls]) => {
+      const value = JSON.stringify(imageUrls)
+      if (value.length > IMAGE_CELL_LIMIT) {
+        throw new Error(`Image data for “${sheet.title}” row ${rowNumber} exceeds the Google Sheets cell limit.`)
+      }
+      return {
+        range: `${quoteSheetTitle(sheet.title)}!${columnLabel(helperColumn)}${rowNumber}`,
+        values: [[value]],
+      }
+    })
+    if (data.length) imageWriteJobs.push({ sheet, data })
+    imageSummary.transformedTabs += 1
+    imageSummary.imageCells += data.length
+    imageSummary.imageObjects += Object.values(rows).reduce((sum, urls) => sum + urls.length, 0)
+    // Ensure this generated tab has the same stable model/GID that the client catalog will use.
+    if (String(definition.gid) !== String(sheet.sheetId)) throw new Error(`Internal sheet mapping mismatch for “${sheet.title}”.`)
+  }
+
+  if (insertRequests.length) await batchUpdate(sheetsRequest, spreadsheetId, insertRequests)
+  if (headerRequests.length) await batchUpdate(sheetsRequest, spreadsheetId, headerRequests)
+  for (const job of imageWriteJobs) {
+    await sheetsRequest(`spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
+      method: 'POST',
+      body: JSON.stringify({ valueInputOption: 'RAW', data: job.data }),
+    })
+  }
+  return imageSummary
+}
+
+function printPlan(source, target, plan, appTransform) {
   console.log(`Master source: ${source.title} (${source.id})`)
   console.log(`Demo target:   ${target.title} (${target.id})`)
   console.log(`Tabs to copy from master (${plan.sourceToCopy.length}):`)
@@ -265,6 +421,12 @@ function printPlan(source, target, plan) {
   console.log(`Tabs preserved in demo (${plan.preserved.length}):`)
   for (const sheet of plan.preserved) console.log(`  = ${sheet.title}`)
   console.log('Protected names include Sweetie App Data and LINE Contact(s)/LINE Message(s).')
+  console.log(`App sheet definitions generated from master titles (${appTransform.definitions.length}):`)
+  for (const sheet of appTransform.definitions) console.log(`  ${sheet.kind}/${sheet.monthKey}/${sheet.year}: ${sheet.customName}`)
+  if (appTransform.unsupported.length) {
+    console.log(`Copied tabs not represented as app order sheets (${appTransform.unsupported.length}):`)
+    for (const sheet of appTransform.unsupported) console.log(`  ! ${sheet.title} — ${sheet.reason}`)
+  }
 }
 
 export async function runReplacement({ apply = false } = {}) {
@@ -276,7 +438,10 @@ export async function runReplacement({ apply = false } = {}) {
   const target = await getSpreadsheet(sheetsRequest, TARGET_SPREADSHEET_ID)
   const plan = createReplacementPlan(source.sheets, target.sheets)
 
-  printPlan(source, target, plan)
+  const appTransform = transformMasterSheets(source.title, plan.sourceToCopy)
+  if (!appTransform.definitions.length) throw new Error('Master has no tabs that can be mapped to the app order model.')
+  printPlan(source, target, plan, appTransform)
+  const extractedImages = apply ? await extractMasterImages() : null
   const backupPath = await backupTargetToJson(sheetsRequest, target)
   console.log(`\nJSON backup saved: ${backupPath}`)
 
@@ -291,9 +456,17 @@ export async function runReplacement({ apply = false } = {}) {
   }
 
   try {
-    await replaceTabs(sheetsRequest, source, target, plan)
+    const copiedSheets = await replaceTabs(sheetsRequest, source, target, plan)
+    const transformed = transformMasterSheets(source.title, copiedSheets)
+    const imageSummary = await transformCopiedTabsForApp(sheetsRequest, target.id, copiedSheets, transformed.definitions, extractedImages)
+    console.log(`Image/column transform applied: ${imageSummary.transformedTabs} app tabs, ${imageSummary.imageCells} image rows, ${imageSummary.imageObjects} images.`)
+    const catalogPath = resolve(REPO_ROOT, 'src', 'sheets.generated.ts')
+    const temporaryCatalogPath = `${catalogPath}.tmp`
+    await writeFile(temporaryCatalogPath, renderGeneratedCatalog(transformed.definitions), { flag: 'w' })
+    await rename(temporaryCatalogPath, catalogPath)
+    console.log(`App sheet catalog generated: ${catalogPath}`)
   } catch (error) {
-    throw new Error(`Replacement stopped after a partial change. The JSON backup is at ${backupPath}. ${error.message}`)
+    throw new Error(`Replacement stopped or app catalog generation failed. The JSON backup is at ${backupPath}. ${error.message}`)
   }
 
   console.log(`\nReplacement complete. Preserved ${plan.preserved.length} demo tab(s); copied ${plan.sourceToCopy.length} master tab(s).`)

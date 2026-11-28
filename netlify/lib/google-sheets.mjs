@@ -157,9 +157,13 @@ export async function readSheetCsvByGid(gid, offset = 0, limit = 120) {
   query.append('ranges', headerRange)
   query.append('ranges', pageRange)
   const result = await sheetsRequest(`spreadsheets/${encodeURIComponent(SPREADSHEET_ID)}/values:batchGet?${query.toString()}`)
-  const header = result.valueRanges?.[0]?.values?.[0] ?? []
-  if (!header.length) return ''
+  const rawHeader = result.valueRanges?.[0]?.values?.[0] ?? []
+  if (!rawHeader.length) return ''
   const pageRows = result.valueRanges?.[1]?.values ?? []
+  const header = rawHeader.map((value, index) => {
+    if (String(value ?? '').trim()) return value
+    return pageRows.some((row) => String(row[index] ?? '').trim()) ? `ข้อมูลเพิ่มเติม ${columnLabel(index)}` : value
+  })
   const csv = [header, ...pageRows].map((row) => row.map(csvCell).join(',')).join('\r\n')
   cachedSheetPages.set(cacheKey, { csv, expiresAt: Date.now() + SHEET_PAGE_CACHE_TTL_MS })
   if (cachedSheetPages.size > SHEET_PAGE_CACHE_MAX_ENTRIES) cachedSheetPages.delete(cachedSheetPages.keys().next().value)
