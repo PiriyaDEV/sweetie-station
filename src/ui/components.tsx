@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { BarChart3, ChevronLeft, ClipboardList, Home, Settings, X } from 'lucide-react'
+import { BarChart3, ChevronLeft, ClipboardList, Home, ImagePlus, Settings, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import sweetieLogo from '../assets/sweetie-logo.webp'
@@ -87,11 +87,13 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const isHome = location.pathname === '/admin/home'
   const isAnalytics = location.pathname === '/admin/analytics'
   const isSettings = location.pathname === '/admin/settings'
+  const isImage = location.pathname === '/admin/image'
   const isOrders = location.pathname === '/admin/orders' || location.pathname.startsWith('/admin/sheets/')
   const items = [
     { key: 'home', path: '/admin/home', active: isHome, icon: <Home size={23} fill={isHome ? 'currentColor' : 'none'} /> },
     { key: 'orders', path: '/admin/orders', active: isOrders, icon: <ClipboardList size={23} /> },
     { key: 'analytics', path: '/admin/analytics', active: isAnalytics, icon: <BarChart3 size={23} /> },
+    { key: 'image', path: '/admin/image', active: isImage, icon: <ImagePlus size={23} /> },
     { key: 'settings', path: '/admin/settings', active: isSettings, icon: <Settings size={23} /> },
   ]
 
