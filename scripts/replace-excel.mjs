@@ -48,18 +48,25 @@ async function loadCredentials() {
   let raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
   const credentialsFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE || process.env.GOOGLE_APPLICATION_CREDENTIALS
   if (!raw && credentialsFile) raw = await readFile(credentialsFile, 'utf8')
-  if (!raw) {
+
+  let credentials
+  if (raw) {
+    try {
+      credentials = JSON.parse(raw)
+    } catch {
+      throw new Error('Google service-account credentials are not valid JSON.')
+    }
+  } else if (process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) {
+    credentials = {
+      client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      private_key: process.env.GOOGLE_PRIVATE_KEY,
+    }
+  } else {
     throw new Error(
-      'Google Sheets credentials are missing. Set GOOGLE_SERVICE_ACCOUNT_JSON or GOOGLE_SERVICE_ACCOUNT_FILE; the service account needs read access to the master and edit access to the demo spreadsheet.',
+      'Google Sheets credentials are missing. Set GOOGLE_SERVICE_ACCOUNT_JSON, GOOGLE_SERVICE_ACCOUNT_FILE, or both GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_PRIVATE_KEY; the service account needs read access to the master and edit access to the demo spreadsheet.',
     )
   }
 
-  let credentials
-  try {
-    credentials = JSON.parse(raw)
-  } catch {
-    throw new Error('Google service-account credentials are not valid JSON.')
-  }
   if (!credentials.client_email || !credentials.private_key) {
     throw new Error('Google service-account credentials must include client_email and private_key.')
   }
@@ -156,47 +163,57 @@ function quoteSheetTitle(title) {
   return `'${String(title).replaceAll("'", "''")}'`
 }
 
-async function readSheetValuesForBackup(sheetsRequest, spreadsheetId, sheet) {
-  const rowCount = Math.max(1, Number(sheet.gridProperties?.rowCount) || 1)
-  const columnCount = Math.max(1, Number(sheet.gridProperties?.columnCount) || 1)
-  if (rowCount > 100_000) {
-    throw new Error(`Demo tab “${sheet.title}” has more than 100,000 rows; refusing to replace without a complete JSON backup.`)
-  }
-
-  const chunks = []
-  for (let startRow = 1; startRow <= rowCount; startRow += BACKUP_ROW_CHUNK_SIZE) {
-    const endRow = Math.min(rowCount, startRow + BACKUP_ROW_CHUNK_SIZE - 1)
-    const range = encodeURIComponent(`${quoteSheetTitle(sheet.title)}!A${startRow}:${columnLabel(columnCount - 1)}${endRow}`)
-    const data = await sheetsRequest(
-      `spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${range}?valueRenderOption=FORMULA&dateTimeRenderOption=SERIAL_NUMBER`,
-    )
-    chunks.push({ startRow, endRow, values: data.values || [] })
-  }
-
-  return {
+async function backupTargetToJson(sheetsRequest, target) {
+  const timestamp = new Date().toISOString()
+  const rangeEntries = []
+  const tabRecords = target.sheets.map((sheet) => ({
     sheetId: sheet.sheetId,
     title: sheet.title,
     index: sheet.index,
     gridProperties: sheet.gridProperties,
     valueRenderOption: 'FORMULA',
     dateTimeRenderOption: 'SERIAL_NUMBER',
-    chunks,
-  }
-}
+    chunks: [],
+  }))
 
-async function backupTargetToJson(sheetsRequest, target) {
-  const timestamp = new Date().toISOString()
-  const tabs = []
-  for (const sheet of target.sheets) {
-    tabs.push(await readSheetValuesForBackup(sheetsRequest, target.id, sheet))
+  for (let tabIndex = 0; tabIndex < target.sheets.length; tabIndex++) {
+    const sheet = target.sheets[tabIndex]
+    const rowCount = Math.max(1, Number(sheet.gridProperties?.rowCount) || 1)
+    const columnCount = Math.max(1, Number(sheet.gridProperties?.columnCount) || 1)
+    if (rowCount > 100_000) {
+      throw new Error(`Demo tab “${sheet.title}” has more than 100,000 rows; refusing to replace without a complete JSON backup.`)
+    }
+
+    for (let startRow = 1; startRow <= rowCount; startRow += BACKUP_ROW_CHUNK_SIZE) {
+      const endRow = Math.min(rowCount, startRow + BACKUP_ROW_CHUNK_SIZE - 1)
+      const range = `${quoteSheetTitle(sheet.title)}!A${startRow}:${columnLabel(columnCount - 1)}${endRow}`
+      rangeEntries.push({ tabIndex, startRow, endRow, range })
+    }
   }
+
+  const params = new URLSearchParams({ valueRenderOption: 'FORMULA', dateTimeRenderOption: 'SERIAL_NUMBER' })
+  for (const entry of rangeEntries) params.append('ranges', entry.range)
+  const result = await sheetsRequest(
+    `spreadsheets/${encodeURIComponent(target.id)}/values:batchGet?${params.toString()}`,
+  )
+  if (!Array.isArray(result.valueRanges) || result.valueRanges.length !== rangeEntries.length) {
+    throw new Error('Google Sheets returned an incomplete JSON backup response; refusing to replace any tabs.')
+  }
+  result.valueRanges.forEach((valueRange, index) => {
+    const entry = rangeEntries[index]
+    tabRecords[entry.tabIndex].chunks.push({
+      startRow: entry.startRow,
+      endRow: entry.endRow,
+      values: valueRange.values || [],
+    })
+  })
 
   const backup = {
     formatVersion: 1,
     createdAt: timestamp,
     purpose: 'Pre-replacement snapshot of the demo spreadsheet. Cell formulas are stored as formulas; formatting and other sheet metadata are not included.',
     spreadsheet: { id: target.id, title: target.title },
-    tabs,
+    tabs: tabRecords,
   }
   await mkdir(BACKUP_DIR, { recursive: true })
   const filename = `demo-${timestamp.replaceAll(':', '-').replaceAll('.', '-')}.json`
@@ -216,20 +233,24 @@ async function replaceTabs(sheetsRequest, source, target, plan) {
   const markerId = marker.replies?.[0]?.addSheet?.properties?.sheetId
   if (!Number.isInteger(markerId)) throw new Error('Could not create the temporary safety tab.')
 
-  for (const sheet of plan.targetToReplace) {
-    await batchUpdate(sheetsRequest, target.id, [{ deleteSheet: { sheetId: sheet.sheetId } }])
+  if (plan.targetToReplace.length) {
+    await batchUpdate(sheetsRequest, target.id, plan.targetToReplace.map((sheet) => ({
+      deleteSheet: { sheetId: sheet.sheetId },
+    })))
   }
 
+  const renameRequests = []
   for (const sourceSheet of plan.sourceToCopy) {
     const copied = await copySheet(sheetsRequest, source.id, sourceSheet.sheetId, target.id)
     if (!Number.isInteger(copied.sheetId)) throw new Error(`Could not copy master tab “${sourceSheet.title}”.`)
-    await batchUpdate(sheetsRequest, target.id, [{
+    renameRequests.push({
       updateSheetProperties: {
         properties: { sheetId: copied.sheetId, title: sourceSheet.title },
         fields: 'title',
       },
-    }])
+    })
   }
+  if (renameRequests.length) await batchUpdate(sheetsRequest, target.id, renameRequests)
 
   await batchUpdate(sheetsRequest, target.id, [{ deleteSheet: { sheetId: markerId } }])
 }
