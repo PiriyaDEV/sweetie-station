@@ -1056,13 +1056,14 @@ html, body, #root { background: #fff !important; }
 .image-tool-card { overflow: hidden; border: 1px solid var(--mist-strong); border-radius: 18px; background: #fff; box-shadow: var(--shadow-soft); }
 .image-tool-preview { position: relative; display: block; max-width: 100%; overflow: hidden; margin: 0 auto; background: #f7f1f3; container-type: inline-size; }
 .image-tool-preview > img:first-child { display: block; width: 100%; height: 100%; object-fit: contain; }
+.image-tool-preview-source.no-long-press { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .image-tool-preview.square > img:first-child { object-fit: cover; }
-.image-tool-preview-logo { position: absolute; top: 4.5%; right: 4.5%; width: 19%; max-width: 110px; height: auto !important; object-fit: contain; }
+.image-tool-preview-logo { position: absolute; top: 4.5%; right: 4.5%; width: 15%; height: auto !important; object-fit: contain; }
 .image-tool-caption-preview { position: absolute; top: 52%; right: 4%; bottom: 4%; left: 4%; display: flex; align-items: flex-end; overflow: hidden; pointer-events: none; }
 .image-tool-caption-preview.align-left { justify-content: flex-start; }
 .image-tool-caption-preview.align-center { justify-content: center; }
 .image-tool-caption-preview.align-right { justify-content: flex-end; }
-.image-tool-caption-preview span { display: -webkit-box; max-width: 100%; max-height: 100%; overflow: hidden; padding: 4px 8px; background: #fff; color: #111; font-weight: 800; line-height: 1.3; text-align: inherit; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
+.image-tool-caption-preview span { display: -webkit-box; max-width: 100%; max-height: 100%; overflow: hidden; padding: .16em .32em; background: #fff; color: #111; font-family: var(--font-body); font-weight: 700; line-height: 1.25; text-align: inherit; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 5; }
 .image-tool-caption-preview span.pink { color: var(--pink); }
 .image-tool-caption-preview span.black { color: #111; }
 .image-tool-caption-preview.align-left span { text-align: left; }
@@ -1078,3 +1079,14 @@ html, body, #root { background: #fff !important; }
   .nav-item svg { width: 20px; height: 20px; }
   .image-tool-save { min-width: 105px; font-size: 12px; }
 }
+
+
+/* iOS PWA save helper: keep the generated image inside the app so it can be long-pressed. */
+.image-tool-ios-save-backdrop { z-index: 50; align-items: center; justify-content: center; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); }
+.image-tool-ios-save-dialog { display: grid; width: min(100%, 560px); max-height: 100%; gap: 12px; overflow: auto; border: 1px solid var(--mist-strong); border-radius: 22px; padding: 14px; background: var(--white); box-shadow: 0 20px 60px rgb(0 0 0 / 25%); }
+.image-tool-ios-save-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.image-tool-ios-save-header h2 { margin: 0; color: var(--pink-ink); font-size: 18px; }
+.image-tool-ios-save-header p { margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.image-tool-ios-save-preview { display: grid; min-height: 100px; max-height: 64dvh; place-items: center; overflow: hidden; border-radius: 14px; background: #f7f1f3; }
+.image-tool-ios-save-image { display: block; width: 100%; max-height: 64dvh; object-fit: contain; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
+.image-tool-ios-save-filename { margin: 0; color: var(--muted); font-size: 12px; text-align: center; overflow-wrap: anywhere; }

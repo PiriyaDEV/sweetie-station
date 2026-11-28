@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, Download, ImagePlus, Settings2, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, ChevronDown, Download, ImagePlus, Settings2, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { BottomNavigation, ScreenHeader } from './ui/components'
 import sweetieLogo from './assets/sweetie-logo.webp'
@@ -9,6 +9,7 @@ type FontSizeChoice = 'small' | 'medium' | 'large'
 type AspectMode = 'original' | 'square'
 type TextColorChoice = 'black' | 'pink'
 type LocalImage = { id: string; file: File; url: string; naturalWidth?: number; naturalHeight?: number }
+type IOSSavePreview = { url: string; fileName: string }
 type SavedImageSettings = { caption: string; alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; showLogo: boolean; textColor: TextColorChoice }
 const IMAGE_SETTINGS_KEY = 'sweetie-image-composer-settings-v3'
 const PREVIOUS_IMAGE_SETTINGS_KEYS = ['sweetie-image-composer-settings-v2', 'sweetie-image-composer-settings-v1'] as const
@@ -36,6 +37,25 @@ function readImageSettings(): SavedImageSettings {
 }
 const MAX_OUTPUT_DIMENSION = 1800
 const FONT_SCALE: Record<FontSizeChoice, number> = { small: 4, medium: 5.2, large: 6.6 }
+
+function getOutputDimensions(naturalWidth: number, naturalHeight: number, aspectMode: AspectMode) {
+  if (aspectMode === 'square') {
+    const side = Math.max(1, Math.round(Math.min(MAX_OUTPUT_DIMENSION, naturalWidth, naturalHeight)))
+    return { width: side, height: side }
+  }
+  const scale = Math.min(1, MAX_OUTPUT_DIMENSION / Math.max(naturalWidth, naturalHeight))
+  return {
+    width: Math.max(1, Math.round(naturalWidth * scale)),
+    height: Math.max(1, Math.round(naturalHeight * scale)),
+  }
+}
+
+function isIOSHomeScreenApp() {
+  const ua = navigator.userAgent
+  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
+  return isIOS && isStandalone
+}
 
 function drawRoundedRect(context: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
   const r = Math.min(radius, width / 2, height / 2)
@@ -102,33 +122,20 @@ async function createCaptionedImage(image: LocalImage, caption: string, alignmen
   source.src = image.url
   await source.decode()
 
+  const { width, height } = getOutputDimensions(source.naturalWidth, source.naturalHeight, aspectMode)
   const canvas = document.createElement('canvas')
-  let width: number
-  let height: number
-  if (aspectMode === 'square') {
-    const cropSide = Math.min(source.naturalWidth, source.naturalHeight)
-    const outputSide = Math.max(1, Math.round(Math.min(MAX_OUTPUT_DIMENSION, cropSide)))
-    const cropX = (source.naturalWidth - cropSide) / 2
-    const cropY = (source.naturalHeight - cropSide) / 2
-    canvas.width = outputSide
-    canvas.height = outputSide
-    width = outputSide
-    height = outputSide
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Canvas is not available')
-    context.drawImage(source, cropX, cropY, cropSide, cropSide, 0, 0, outputSide, outputSide)
-  } else {
-    const scale = Math.min(1, MAX_OUTPUT_DIMENSION / Math.max(source.naturalWidth, source.naturalHeight))
-    width = Math.max(1, Math.round(source.naturalWidth * scale))
-    height = Math.max(1, Math.round(source.naturalHeight * scale))
-    canvas.width = width
-    canvas.height = height
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('Canvas is not available')
-    context.drawImage(source, 0, 0, width, height)
-  }
+  canvas.width = width
+  canvas.height = height
   const context = canvas.getContext('2d')
   if (!context) throw new Error('Canvas is not available')
+  if (aspectMode === 'square') {
+    const cropSide = Math.min(source.naturalWidth, source.naturalHeight)
+    const cropX = (source.naturalWidth - cropSide) / 2
+    const cropY = (source.naturalHeight - cropSide) / 2
+    context.drawImage(source, cropX, cropY, cropSide, cropSide, 0, 0, width, height)
+  } else {
+    context.drawImage(source, 0, 0, width, height)
+  }
 
   if (caption.trim()) {
     const fontSize = Math.max(1, Math.min(width * fontScale / 100, height * 0.12, 96))
@@ -138,7 +145,9 @@ async function createCaptionedImage(image: LocalImage, caption: string, alignmen
     const margin = Math.max(1, Math.round(width * 0.04))
     const maxTextWidth = Math.max(1, width - margin * 2 - paddingX * 2)
     const lineHeight = Math.max(1, Math.round(fontSize * 1.25))
-    context.font = `700 ${fontSize}px Arial, sans-serif`
+    const fontFamily = getComputedStyle(document.body).fontFamily || 'Arial, sans-serif'
+    context.font = `700 ${fontSize}px ${fontFamily}`
+    if (document.fonts?.load) await document.fonts.load(context.font, caption)
     context.textBaseline = 'middle'
 
     const wrappedLines = caption.split('\n').flatMap((paragraph) => paragraph.trim() ? wrapText(context, paragraph, maxTextWidth) : [' '])
@@ -169,7 +178,7 @@ async function createCaptionedImage(image: LocalImage, caption: string, alignmen
     const logo = new Image()
     logo.src = sweetieLogo
     await logo.decode()
-    const logoWidth = Math.min(width * 0.19, 300)
+    const logoWidth = Math.min(width * 0.15, 220)
     const logoHeight = logoWidth * (logo.naturalHeight / logo.naturalWidth)
     const inset = Math.max(8, Math.round(width * 0.045))
     context.drawImage(logo, width - inset - logoWidth, inset, logoWidth, logoHeight)
@@ -187,6 +196,7 @@ function outputFileName(name: string, index: number, aspectMode: AspectMode) {
 
 export default function ImagePage() {
   const { t } = useTranslation()
+  const isIOSHomeScreen = isIOSHomeScreenApp()
   const [images, setImages] = useState<LocalImage[]>([])
   const [initialSettings] = useState<SavedImageSettings>(readImageSettings)
   const [caption, setCaption] = useState(initialSettings.caption)
@@ -198,11 +208,14 @@ export default function ImagePage() {
   const fontScale = FONT_SCALE[fontSizeChoice]
   const [busyId, setBusyId] = useState<string | null>(null)
   const [status, setStatus] = useState('')
+  const [iosSavePreview, setIosSavePreview] = useState<IOSSavePreview | null>(null)
+  const iosPreviewUrl = useRef<string | null>(null)
   const urls = useRef(new Set<string>())
 
   useEffect(() => () => {
     urls.current.forEach((url) => URL.revokeObjectURL(url))
     urls.current.clear()
+    if (iosPreviewUrl.current) URL.revokeObjectURL(iosPreviewUrl.current)
   }, [])
 
   useEffect(() => {
@@ -253,6 +266,12 @@ export default function ImagePage() {
       const blob = await createCaptionedImage(image, caption, alignment, fontScale, aspectMode, textColor, showLogo)
       const fileName = outputFileName(image.file.name, index, aspectMode)
       const url = URL.createObjectURL(blob)
+      if (isIOSHomeScreenApp()) {
+        if (iosPreviewUrl.current) URL.revokeObjectURL(iosPreviewUrl.current)
+        iosPreviewUrl.current = url
+        setIosSavePreview({ url, fileName })
+        return
+      }
       const link = document.createElement('a')
       link.href = url
       link.download = fileName
@@ -267,6 +286,12 @@ export default function ImagePage() {
     } finally {
       setBusyId(null)
     }
+  }
+
+  const closeIOSSavePreview = () => {
+    if (iosPreviewUrl.current) URL.revokeObjectURL(iosPreviewUrl.current)
+    iosPreviewUrl.current = null
+    setIosSavePreview(null)
   }
 
   const alignments: { value: TextAlignment; label: string; Icon: typeof AlignLeft }[] = [
@@ -363,14 +388,20 @@ export default function ImagePage() {
               <section className="image-tool-previews" aria-label={t('image.previews')}>
                 {images.map((image, index) => (
                   <article className="image-tool-card" key={image.id}>
-                    <div
-                      className={`image-tool-preview${aspectMode === 'square' ? ' square' : ''}`}
-                      style={{ width: `min(100%, ${aspectMode === 'square' ? 560 : Math.min(1800, 560 * ((image.naturalWidth ?? 1) / (image.naturalHeight ?? 1)))}px)`, aspectRatio: aspectMode === 'square' ? '1' : `${image.naturalWidth ?? 1} / ${image.naturalHeight ?? 1}` }}
-                    >
-                      <img src={image.url} alt={t('image.previewAlt', { name: image.file.name })} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
-                      {showLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} />}
-                      {caption.trim() && <div className={`image-tool-caption-preview align-${alignment}`}><span className={textColor} style={{ fontSize: `clamp(12px, ${fontScale}cqw, 96px)` }}>{caption}</span></div>}
-                    </div>
+                    {(() => {
+                      const output = getOutputDimensions(image.naturalWidth ?? 1, image.naturalHeight ?? 1, aspectMode)
+                      const ratio = output.width / output.height
+                      const previewFontScale = Math.min(fontScale, 12 * ratio, 9600 / output.width)
+                      const previewWidth = Math.min(output.width, 560 * ratio, 1800)
+                      return <div
+                        className={`image-tool-preview${aspectMode === 'square' ? ' square' : ''}`}
+                        style={{ width: `min(100%, ${previewWidth}px)`, aspectRatio: `${output.width} / ${output.height}` }}
+                      >
+                      <img className={`image-tool-preview-source${isIOSHomeScreen ? ' no-long-press' : ''}`} src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => { if (isIOSHomeScreen) event.preventDefault() }} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
+                      {showLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} style={{ width: `${Math.min(15, 220 / output.width * 100)}%`, top: `${4.5 * ratio}%` }} />}
+                      {caption.trim() && <div className={`image-tool-caption-preview align-${alignment}`}><span className={textColor} style={{ fontSize: `${previewFontScale}cqw` }}>{caption}</span></div>}
+                      </div>
+                    })()}
                     <div className="image-tool-card-footer">
                       <span className="image-tool-file-name" title={image.file.name}>{image.file.name}</span>
                       <button type="button" className="image-tool-remove" onClick={() => removeImage(image.id)} aria-label={t('image.remove', { name: image.file.name })}><Trash2 size={17} /></button>
@@ -386,6 +417,20 @@ export default function ImagePage() {
           </div>
         </div>
       </div>
+      {iosSavePreview && (
+        <div className="modal-backdrop image-tool-ios-save-backdrop" onClick={(event) => { if (event.target === event.currentTarget) closeIOSSavePreview() }}>
+          <section className="image-tool-ios-save-dialog" role="dialog" aria-modal="true" aria-labelledby="image-tool-ios-save-title">
+            <header className="image-tool-ios-save-header">
+              <div><h2 id="image-tool-ios-save-title">{t('image.iosSaveTitle')}</h2><p>{t('image.iosSaveHint')}</p></div>
+              <button type="button" className="modal-close" aria-label={t('image.closeSavePreview')} onClick={closeIOSSavePreview}><X size={20} /></button>
+            </header>
+            <div className="image-tool-ios-save-preview">
+              <img src={iosSavePreview.url} alt={iosSavePreview.fileName} className="image-tool-ios-save-image" />
+            </div>
+            <p className="image-tool-ios-save-filename">{iosSavePreview.fileName}</p>
+          </section>
+        </div>
+      )}
       <BottomNavigation />
     </section>
   )
