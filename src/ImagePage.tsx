@@ -14,7 +14,7 @@ type TextColorChoice = 'black' | 'pink'
 type CaptionPosition = { x: number; y: number } | null
 type ImageStyleSettings = { alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; textColor: TextColorChoice; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation }
 type CaptionDrag = { imageId: string; mode: 'move'; offsetX: number; offsetY: number } | { imageId: string; mode: 'resize'; startX: number; startWidth: number }
-type LocalImage = { id: string; file: File; url: string; caption?: string; captionType?: CaptionType; naturalWidth?: number; naturalHeight?: number; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
+type LocalImage = { id: string; file: File; url: string; caption?: string; captionType?: CaptionType; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
 type SavedImageSettings = { caption: string; captionType: CaptionType; alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation; textColor: TextColorChoice }
 const IMAGE_SETTINGS_KEY = 'sweetie-image-composer-settings-v3'
 const PREVIOUS_IMAGE_SETTINGS_KEYS = ['sweetie-image-composer-settings-v2', 'sweetie-image-composer-settings-v1'] as const
@@ -241,11 +241,14 @@ export default function ImagePage() {
   const { t } = useTranslation()
   const isIOSHomeScreen = isIOSHomeScreenApp()
   const [images, setImages] = useState<LocalImage[]>([])
+  const [imageDimensions, setImageDimensionsMap] = useState<Record<string, { width: number; height: number }>>({})
   const [initialSettings] = useState<SavedImageSettings>(readImageSettings)
   const [caption, setCaption] = useState(initialSettings.caption)
   const [captionType, setCaptionType] = useState<CaptionType>(initialSettings.captionType)
   const [captionMode, setCaptionMode] = useState<CaptionMode>('normal')
-  const [captionClipboard, setCaptionClipboard] = useState<{ text: string; type: CaptionType; sourceImageId: string } | null>(null)
+  const [saveCooldown, setSaveCooldown] = useState(false)
+  const saveCooldownStartTimer = useRef<number | null>(null)
+  const saveCooldownEndTimer = useRef<number | null>(null)
   const [alignment, setAlignment] = useState<TextAlignment>(initialSettings.alignment)
   const [fontSizeChoice, setFontSizeChoice] = useState<FontSizeChoice>(initialSettings.fontSizeChoice)
   const [aspectMode, setAspectMode] = useState<AspectMode>(initialSettings.aspectMode)
@@ -273,6 +276,8 @@ export default function ImagePage() {
     urls.current.clear()
     previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
     previewImageUrls.current.clear()
+    if (saveCooldownStartTimer.current !== null) window.clearTimeout(saveCooldownStartTimer.current)
+    if (saveCooldownEndTimer.current !== null) window.clearTimeout(saveCooldownEndTimer.current)
   }, [])
 
   useEffect(() => {
@@ -367,6 +372,7 @@ export default function ImagePage() {
     clearComposedPreviews()
     additions.forEach(({ url }) => urls.current.add(url))
     setImages(additions)
+    setImageDimensionsMap({})
     setEditingPositionImageId(null)
     captionDrag.current = null
     setStatus('')
@@ -398,25 +404,40 @@ export default function ImagePage() {
     setImages((current) => current.map((image) => image.id === id ? { ...image, ...patch } : image))
   }
 
-  const copyImageCaption = (id: string, text: string, type: CaptionType) => {
-    setCaptionClipboard({ text, type, sourceImageId: id })
-    if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).catch(() => {})
+  const copyImageCaption = async (text: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard write is unavailable')
+      await navigator.clipboard.writeText(text)
+      setStatus(t('image.copiedToClipboard'))
+    } catch {
+      setStatus(t('image.clipboardUnavailable'))
+    }
   }
 
-  const pasteCaption = async (currentType: CaptionType, apply: (text: string, type: CaptionType) => void) => {
-    let systemText: string | null = null
+  const pasteCaption = async (currentType: CaptionType, apply: (text: string) => void) => {
     try {
-      systemText = navigator.clipboard?.readText ? await navigator.clipboard.readText() : null
+      if (!navigator.clipboard?.readText) throw new Error('Clipboard read is unavailable')
+      const text = await navigator.clipboard.readText()
+      if (text === '') return
+      apply(currentType === 'price' ? text.replace(/\D/g, '') : text)
+      setStatus('')
     } catch {
-      // Clipboard access can be denied; fall back to text copied within this screen.
+      setStatus(t('image.clipboardUnavailable'))
     }
+  }
 
-    const hasSystemText = systemText !== null && systemText.length > 0
-    const matchesInternalCopy = hasSystemText && captionClipboard?.text === systemText
-    const text = matchesInternalCopy ? captionClipboard.text : hasSystemText ? systemText : captionClipboard?.text
-    const type = matchesInternalCopy ? captionClipboard.type : hasSystemText ? currentType : captionClipboard?.type ?? currentType
-    if (text === undefined || text === null) return
-    apply(type === 'price' ? text.replace(/\D/g, '') : text, type)
+  const startSaveCooldown = () => {
+    if (saveCooldownStartTimer.current !== null) window.clearTimeout(saveCooldownStartTimer.current)
+    if (saveCooldownEndTimer.current !== null) window.clearTimeout(saveCooldownEndTimer.current)
+    // Let iOS present its native Save Image menu first, then briefly block accidental page movement.
+    saveCooldownStartTimer.current = window.setTimeout(() => {
+      setSaveCooldown(true)
+      saveCooldownEndTimer.current = window.setTimeout(() => {
+        setSaveCooldown(false)
+        saveCooldownEndTimer.current = null
+      }, 700)
+      saveCooldownStartTimer.current = null
+    }, 100)
   }
 
   const changeNormalCaptionType = (type: CaptionType) => {
@@ -443,18 +464,18 @@ export default function ImagePage() {
     urls.current.clear()
     clearComposedPreviews()
     setImages([])
+    setImageDimensionsMap({})
     setCaption('')
     setCaptionType('custom')
-    setCaptionClipboard(null)
     setEditingPositionImageId(null)
     captionDrag.current = null
     setStatus('')
   }
 
-  const setImageDimensions = (id: string, naturalWidth: number, naturalHeight: number) => {
-    setImages((current) => current.map((image) => image.id === id && (image.naturalWidth !== naturalWidth || image.naturalHeight !== naturalHeight)
-      ? { ...image, naturalWidth, naturalHeight }
-      : image))
+  const setImageDimensions = (id: string, width: number, height: number) => {
+    setImageDimensionsMap((current) => current[id]?.width === width && current[id]?.height === height
+      ? current
+      : { ...current, [id]: { width, height } })
   }
 
   const beginCaptionDrag = (event: ReactPointerEvent<HTMLDivElement>, imageId: string) => {
@@ -511,6 +532,7 @@ export default function ImagePage() {
       urls.current.delete(image.url)
     }
     setImages((current) => current.filter((entry) => entry.id !== id))
+    setImageDimensionsMap((current) => { const next = { ...current }; delete next[id]; return next })
   }
 
   const alignments: { value: TextAlignment; label: string; Icon: typeof AlignLeft }[] = [
@@ -550,11 +572,14 @@ export default function ImagePage() {
                 ) : <textarea className="textarea textarea-bordered" rows={3} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder={t('image.textPlaceholder')} />}
               </label>
               <div className="image-tool-caption-actions">
-                <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption('normal', caption, captionType)}>
-                  <Copy size={16} />{captionClipboard?.sourceImageId === 'normal' ? t('image.copiedText') : t('image.copyText')}
+                <button type="button" className="image-tool-caption-action" onClick={() => void copyImageCaption(caption)}>
+                  <Copy size={16} />{t('image.copyText')}
                 </button>
-                <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(captionType, (text, type) => { setCaption(text); setCaptionType(type) })}>
+                <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(captionType, setCaption)}>
                   <ClipboardPaste size={16} />{t('image.pasteText')}
+                </button>
+                <button type="button" className="image-tool-caption-action image-tool-reset-action" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}>
+                  <Trash2 size={16} />{t('image.clearImages')}
                 </button>
               </div>
             </div> : <p className="image-tool-multiple-hint">{t('image.multipleModeHint')}</p>}
@@ -565,7 +590,7 @@ export default function ImagePage() {
                 <ImagePlus size={21} />
                 <span><strong>{t('image.upload')}</strong><small>{t('image.uploadHint')}</small></span>
               </label>
-              <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}><Trash2 size={17} />{t('image.clearImages')}</button>
+              {captionMode === 'multiple' && <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}><Trash2 size={17} />{t('image.clearImages')}</button>}
             </div>
 
             {captionMode === 'normal' && <details className="image-tool-settings">
@@ -652,7 +677,7 @@ export default function ImagePage() {
                   const imageShowLogo = captionMode === 'multiple' ? image.showLogo ?? showLogo : showLogo
                   const imageShowWatermark = captionMode === 'multiple' ? image.showWatermark ?? showWatermark : showWatermark
                   const imageWatermarkOrientation = captionMode === 'multiple' ? image.watermarkOrientation ?? watermarkOrientation : watermarkOrientation
-                  const output = getOutputDimensions(image.naturalWidth ?? 1, image.naturalHeight ?? 1, imageAspectMode)
+                  const output = getOutputDimensions(imageDimensions[image.id]?.width ?? 1, imageDimensions[image.id]?.height ?? 1, imageAspectMode)
                   const ratio = output.width / output.height
                   const previewFontScale = Math.min(imageFontScale, 12 * ratio, 9600 / output.width)
                   const previewWidth = Math.min(output.width, 560 * ratio, 1800)
@@ -673,7 +698,7 @@ export default function ImagePage() {
                         style={{ width: `min(100%, ${previewWidth}px)`, aspectRatio: `${output.width} / ${output.height}` }}
                       >
                         {composedPreviewUrl && !isEditingPosition ? (
-                          <img className="image-tool-composed-preview" src={composedPreviewUrl} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
+                          <img className="image-tool-composed-preview" src={composedPreviewUrl} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={startSaveCooldown} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
                         ) : <>
                           <img className={`image-tool-preview-source${isIOSHomeScreen ? ' no-long-press' : ''}`} src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => { if (isIOSHomeScreen || isEditingPosition || !composedPreviewUrl) event.preventDefault() }} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
                           {imageShowLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} style={{ width: `${Math.min(9, 120 / output.width * 100)}%`, top: `${4.5 * ratio}%` }} />}
@@ -715,10 +740,10 @@ export default function ImagePage() {
                           ) : <textarea className="textarea textarea-bordered" rows={3} value={imageCaptionValue} onChange={(event) => setImageCaption(image.id, event.target.value)} placeholder={t('image.textPlaceholder')} />}
                         </label>
                         <div className="image-tool-caption-actions">
-                          <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption(image.id, imageCaptionValue, imageCaptionType)}>
-                            <Copy size={16} />{captionClipboard?.sourceImageId === image.id ? t('image.copiedText') : t('image.copyText')}
+                          <button type="button" className="image-tool-caption-action" onClick={() => void copyImageCaption(imageCaptionValue)}>
+                            <Copy size={16} />{t('image.copyText')}
                           </button>
-                          <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(imageCaptionType, (text, type) => setImageCaption(image.id, text, type))}>
+                          <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(imageCaptionType, (text) => setImageCaption(image.id, text))}>
                             <ClipboardPaste size={16} />{t('image.pasteText')}
                           </button>
                         </div>
@@ -804,6 +829,7 @@ export default function ImagePage() {
           </div>
         </div>
       </div>
+      {saveCooldown && <div className="image-tool-save-cooldown" aria-hidden="true" />}
       <BottomNavigation />
     </section>
   )
