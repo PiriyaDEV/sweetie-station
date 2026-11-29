@@ -159,20 +159,12 @@ async function createCaptionedImage(image: LocalImage, caption: string, alignmen
     } catch {
       // Use the browser's fallback font if the selected font is unavailable.
     }
-    const textWidth = context.measureText(watermarkText).width
-    const stepX = Math.max(textWidth * 3.2, width * 0.3)
-    const stepY = Math.max(watermarkFont * 10, height * 0.2)
-    const radius = (width + height) / (2 * Math.SQRT2) + Math.max(stepX, stepY)
     context.translate(width / 2, height / 2)
     if (watermarkOrientation === 'diagonal') context.rotate(-Math.PI / 4)
-    context.fillStyle = 'rgba(255, 255, 255, 0.7)'
+    context.fillStyle = 'rgba(255, 255, 255, 0.28)'
     context.textAlign = 'center'
     context.textBaseline = 'middle'
-    let row = 0
-    for (let y = -radius; y <= radius; y += stepY, row += 1) {
-      const offsetX = row % 2 === 0 ? 0 : stepX / 2
-      for (let x = -radius; x <= radius; x += stepX) context.fillText(watermarkText, x + offsetX, y)
-    }
+    for (const x of [-width * 0.3, 0, width * 0.3]) context.fillText(watermarkText, x, 0)
     context.restore()
   }
 
@@ -296,10 +288,16 @@ export default function ImagePage() {
     if (!files) return
     const additions = Array.from(files).filter((file) => file.type.startsWith('image/')).map((file) => {
       const url = URL.createObjectURL(file)
-      urls.current.add(url)
       return { id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, url, captionPosition: null, captionWidth: DEFAULT_CAPTION_WIDTH }
     })
-    setImages((current) => [...current, ...additions])
+    if (!additions.length) return
+
+    urls.current.forEach((url) => URL.revokeObjectURL(url))
+    urls.current.clear()
+    additions.forEach(({ url }) => urls.current.add(url))
+    setImages(additions)
+    setEditingPositionImageId(null)
+    captionDrag.current = null
     setStatus('')
   }
 
@@ -530,7 +528,7 @@ export default function ImagePage() {
                       >
                         <img className={`image-tool-preview-source${isIOSHomeScreen ? ' no-long-press' : ''}`} src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => { if (isIOSHomeScreen) event.preventDefault() }} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
                         {showLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} style={{ width: `${Math.min(9, 120 / output.width * 100)}%`, top: `${4.5 * ratio}%` }} />}
-                        {showWatermark && <div className={`image-tool-watermark-pattern ${watermarkOrientation}`} aria-hidden="true">{Array.from({ length: 20 }, (_, tileIndex) => { const row = Math.floor(tileIndex / 4); const col = tileIndex % 4; return <span key={tileIndex} style={{ left: `${col * 31 + (row % 2 ? 15.5 : 0) - 7.5}%`, top: `${row * 23 - 5}%`, fontSize: `${Math.min(2, 3600 / output.width)}cqw` }}>sweetie.station</span> })}</div>}
+                        {showWatermark && <div className={`image-tool-watermark-pattern ${watermarkOrientation}`} aria-hidden="true">{[20, 50, 80].map((left) => <span key={left} style={{ left: `${left}%`, top: '50%', fontSize: `${Math.min(2, 3600 / output.width)}cqw` }}>sweetie.station</span>)}</div>}
                         {caption.trim() && <div
                           className={`image-tool-caption-preview align-${alignment}${isEditingPosition ? ' editing' : ''}`}
                           style={{

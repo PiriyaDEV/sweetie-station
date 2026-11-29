@@ -94,7 +94,7 @@ const MONTHLY_EXPENSE_REVISIONS_KEY = 'sweetie-monthly-expense-revisions-v1'
 const EXCHANGE_RATE_KEY = 'sweetie-cny-thb-rate-v1'
 const DEFAULT_CNY_TO_THB = 5.02
 const EMPTY_ORDERS: SheetOrder[] = []
-const HOME_SHEET_BATCH_SIZE = 100
+const HOME_SHEET_BATCH_SIZE = 1000
 const MONTH_INDEX: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, june: 5, july: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 type ImageChoice = { url: string; label: string; itemName: string; salePrice: number }
 
@@ -770,8 +770,10 @@ function HomePage({
               const sheetState = dataBySheet[sheet.id]
               const images = getPreviewImages(orders, 3)
               const unpaid = orders.filter((order) => order.paymentStatus === 'ยังไม่ได้ชำระ').length
-              const isSheetIncomplete = Boolean(!error && sheetState?.hasMore && !sheetState.loadMoreError)
-              const orderCountLabel = error ? t('sheet.errorShort') : sheetState?.loadMoreError ? `${t('sheets.partialOrderCount', { count: orders.length })} · ${t('sheets.loadMoreFailed')}` : isSheetIncomplete ? `${t('sheets.partialOrderCount', { count: orders.length })} · ${t('sheets.loadingMore')}` : t('sheets.orderCount', { count: orders.length })
+              const sheetLoadError = error || sheetState?.error || sheetState?.loadMoreError
+              const isSheetIncomplete = Boolean(!sheetLoadError && sheetState?.hasMore)
+              const profitUnavailable = Boolean(sheetLoadError || isSheetIncomplete)
+              const orderCountLabel = error || sheetState?.error ? t('sheet.errorShort') : sheetState?.loadMoreError ? `${t('sheets.partialOrderCount', { count: orders.length })} · ${t('sheets.loadMoreFailed')}` : isSheetIncomplete ? `${t('sheets.partialOrderCount', { count: orders.length })} · ${t('sheets.loadingMore')}` : t('sheets.orderCount', { count: orders.length })
               const profitTone = profit.amount === null ? ' unavailable' : profit.amount < 0 ? ' negative' : ''
               return (
                 <button
@@ -794,9 +796,9 @@ function HomePage({
                     {orderCountLabel}
                     {unpaid > 0 && <> · <b>{t('sheets.unpaidCount', { count: unpaid })}</b></>}
                   </span>
-                  <span className="product-price display">{error ? '—' : isSheetIncomplete ? <SkeletonLine className="h-6 w-28 rounded-md" /> : `${formatMoney(sheetTotal(orders), language)} THB`}</span>
-                  <span className={`profit-chip${isSheetIncomplete ? ' unavailable' : profitTone}`} aria-busy={isSheetIncomplete}>
-                    {isSheetIncomplete ? <SkeletonLine className="h-3 w-32 rounded-full" /> : <>{t(profit.amount !== null && !profit.complete ? 'sheets.partialProfit' : 'sheets.profit')} {profit.amount === null ? '—' : `${profit.amount > 0 ? '+' : ''}${formatMoney(profit.amount, language)} THB`}</>}
+                  <span className="product-price display">{profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-6 w-28 rounded-md" /> : profitUnavailable ? '—' : `${formatMoney(sheetTotal(orders), language)} THB`}</span>
+                  <span className={`profit-chip${profitUnavailable ? ' unavailable' : profitTone}`} aria-busy={isSheetIncomplete}>
+                    {profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-3 w-32 rounded-full" /> : profitUnavailable ? <>{t('sheets.profit')} —</> : <>{t(profit.amount !== null && !profit.complete ? 'sheets.partialProfit' : 'sheets.profit')} {profit.amount === null ? '—' : `${profit.amount > 0 ? '+' : ''}${formatMoney(profit.amount, language)} THB`}</>}
                   </span>
                 </button>
               )
@@ -954,7 +956,7 @@ async function imageToDataUrl(file: File) {
   } finally {
     bitmap.close()
   }
-  throw new Error('This image cannot be compressed enough to save in Google Sheets.')
+  throw new Error('This image cannot be compressed enough to save in the app database.')
 }
 
 function CreateOrderDialog({
@@ -2109,7 +2111,7 @@ function App() {
     const controller = new AbortController()
     homeLoadAbortRef.current = controller
     try {
-      // Load one sheet page at a time (100 source rows per request) to keep API traffic bounded.
+      // Netlify Database supports up to 1,000 orders per page; drain any remaining pages for every sheet.
       for (const sheet of allSheets) {
         if (!sheet.gid || controller.signal.aborted) continue
         let current = dataBySheet[sheet.id]
@@ -2157,7 +2159,7 @@ function App() {
     analyticsLoadRef.current = true
     setAnalyticsDataLoading(true)
     try {
-      for (const sheet of allSheets.filter((item) => item.kind === 'sales' && !item.customName)) {
+      for (const sheet of allSheets.filter((item) => item.kind === 'sales')) {
         let current = dataBySheet[sheet.id]
         while (current?.hasMore && !current.loadMoreError) {
           if (activePageLoadsRef.current.has(sheet.id)) break
@@ -2235,7 +2237,7 @@ function App() {
   const getCompleteOrdersForSheet = useCallback(async (sheetId: string) => {
     const sheet = allSheets.find((item) => item.id === sheetId)
     if (!sheet) return []
-    const remoteOrders = sheet.customName ? [] : await fetchSheetOrders(sheet)
+    const remoteOrders = await fetchSheetOrders(sheet)
     return mergeOrderOverrides(remoteOrders, localOrdersBySheet[sheetId] ?? [])
   }, [allSheets, localOrdersBySheet])
 
@@ -2538,7 +2540,7 @@ function App() {
       updatedAt: Date.now(),
     }
     const targetSheet = allSheets.find((sheet) => sheet.id === sheetId)
-    if (!targetSheet?.gid) throw new Error('This order is not linked to a Google Sheets tab.')
+    if (!targetSheet?.gid) throw new Error('This order is not linked to an app database sheet.')
     const isUpdate = Boolean(originalOrder?.sheetRow && originalOrder.sheetRow > 0)
     const response = await fetch('/api/orders', {
       method: isUpdate ? 'PUT' : 'POST',
@@ -2551,7 +2553,7 @@ function App() {
       throw new Error('Your secure session has expired.')
     }
     if (!response.ok) {
-      throw new Error(result.error || 'Could not save the order to Google Sheets.')
+      throw new Error(result.error || 'Could not save the order to Netlify Database.')
     }
 
     clearSheetPageCache(targetSheet.gid)
@@ -2580,18 +2582,18 @@ function App() {
     if (rate !== exchangeRate) setExchangeRate(rate)
   }
 
-  const createGoogleSheetTab = async (sheet: Omit<SheetDefinition, 'id' | 'gid' | 'titleKey'>) => {
+  const createDatabaseSheet = async (sheet: Omit<SheetDefinition, 'id' | 'gid' | 'titleKey'>) => {
     const template = SHEETS.find((item) => item.kind === sheet.kind)
     if (!template) throw new Error('Could not find a matching sheet template.')
     const response = await fetch('/api/sheets', {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: sheet.customName, templateGid: template.gid }),
+      body: JSON.stringify({ name: sheet.customName, kind: sheet.kind, monthKey: sheet.monthKey, year: sheet.year, templateGid: template.gid }),
     })
     const result = await response.json().catch(() => ({})) as { error?: string; sheet?: { sheetId: string; title: string } }
     if (response.status === 401) throw new Error('Your secure session has expired.')
-    if (!response.ok || !result.sheet) throw new Error(result.error || 'Could not create the sheet in Google Sheets.')
+    if (!response.ok || !result.sheet) throw new Error(result.error || 'Could not create the app sheet in Netlify Database.')
     const created: SheetDefinition = { ...sheet, id: `sheet-${result.sheet.sheetId}`, gid: result.sheet.sheetId, titleKey: '' }
     setLocalSheets((current) => [...current, created])
     setDataBySheet((current) => ({ ...current, [created.id]: { orders: [], hasMore: false } }))
@@ -2622,7 +2624,7 @@ function App() {
       <div className="app-shell">
 
         <Routes>
-          <Route path="/admin/home" element={<HomePage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} refreshing={loading && Object.keys(dataBySheet).length > 0} onRefresh={refresh} onCreateSheet={createGoogleSheetTab} />} />
+          <Route path="/admin/home" element={<HomePage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} refreshing={loading && Object.keys(dataBySheet).length > 0} onRefresh={refresh} onCreateSheet={createDatabaseSheet} />} />
           <Route path="/admin/orders" element={<SheetRouteView sheet={currentMonthSheet} dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === currentMonthSheet.id} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId" element={<SheetRouteView dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === (location.pathname.split('/')[3] ?? '')} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId/orders/:orderId" element={<OrderDetailsRoute dataBySheet={mergedDataBySheet} sheets={allSheets} loading={loading} onRefresh={refresh} onSaveOrder={saveOrderToSheet} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} onLoadMoreData={loadMoreSheetData} />} />

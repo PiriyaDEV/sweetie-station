@@ -9,6 +9,7 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
+from datetime import date, datetime, time
 
 try:
     from openpyxl import load_workbook
@@ -54,13 +55,28 @@ def main() -> None:
     if not args.workbook.is_file():
         raise SystemExit(f"Master workbook export not found: {args.workbook}")
 
-    workbook = load_workbook(args.workbook, read_only=False, data_only=False)
+    workbook = load_workbook(args.workbook, read_only=False, data_only=True)
     sheets = []
     total_images = 0
     max_chars = 0
-    for worksheet in workbook.worksheets:
+    for sheet_index, worksheet in enumerate(workbook.worksheets, start=1):
         images_by_row: dict[str, list[str]] = defaultdict(list)
         column_counts: dict[str, int] = defaultdict(int)
+        headers = [worksheet.cell(1, column).value for column in range(1, worksheet.max_column + 1)]
+        rows = []
+        for row_number, row_values in enumerate(worksheet.iter_rows(min_row=2, max_row=worksheet.max_row, max_col=worksheet.max_column, values_only=True), start=2):
+            cells = []
+            for value in row_values:
+                if isinstance(value, (datetime, date, time)):
+                    cells.append(value.isoformat())
+                elif isinstance(value, (str, int, float, bool)) or value is None:
+                    cells.append(value)
+                else:
+                    cells.append(str(value))
+            while cells and cells[-1] in (None, ''):
+                cells.pop()
+            if any(value not in (None, '') for value in cells):
+                rows.append({"rowNumber": row_number, "cells": cells})
         records = []
         for image in getattr(worksheet, "_images", []):
             anchor = getattr(image, "anchor", None)
@@ -81,10 +97,17 @@ def main() -> None:
             images_by_row[str(row_number)].append(data_url)
             total_images += 1
             max_chars = max(max_chars, len(data_url))
-        headers = [worksheet.cell(1, column).value for column in range(1, worksheet.max_column + 1)]
+        row_numbers = {row["rowNumber"] for row in rows}
+        for image_row in images_by_row:
+            row_number = int(image_row)
+            if row_number not in row_numbers:
+                rows.append({"rowNumber": row_number, "cells": []})
+        rows.sort(key=lambda row: row["rowNumber"])
         sheets.append({
             "title": worksheet.title,
+            "sourceSheetId": str(sheet_index),
             "headers": headers,
+            "rows": rows,
             "imagesByRow": dict(images_by_row),
             "imageColumns": dict(column_counts),
         })

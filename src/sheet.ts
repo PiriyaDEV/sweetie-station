@@ -86,16 +86,16 @@ export const SHEETS: SheetDefinition[] = GENERATED_SHEETS
 
 const SHEET_PAGE_CACHE_TTL_MS = 10_000
 const SHEET_PAGE_CACHE_MAX_ENTRIES = 240
-const sheetPageCsvCache = new Map<string, { csv: string; expiresAt: number }>()
+const sheetPageCache = new Map<string, { page: SheetOrderPage; expiresAt: number }>()
 
 export function clearSheetPageCache(gid?: string) {
   if (!gid) {
-    sheetPageCsvCache.clear()
+    sheetPageCache.clear()
     return
   }
-  for (const key of sheetPageCsvCache.keys()) {
+  for (const key of sheetPageCache.keys()) {
     const requestUrl = new URL(key, 'https://sweetie-station.local')
-    if (requestUrl.searchParams.get('gid') === String(gid)) sheetPageCsvCache.delete(key)
+    if (requestUrl.searchParams.get('gid') === String(gid)) sheetPageCache.delete(key)
   }
 }
 
@@ -318,50 +318,54 @@ export function parseOrdersFromCsv(csv: string, _sheet: SheetDefinition): SheetO
   return parseOrdersPage(csv, _sheet, 0, undefined, Number.MAX_SAFE_INTEGER).orders
 }
 
-async function fetchCsvWithRetry(url: string, signal?: AbortSignal) {
+async function fetchSheetPageWithRetry(url: string, signal?: AbortSignal): Promise<SheetOrderPage> {
   if (signal?.aborted) throw new DOMException('The operation was aborted.', 'AbortError')
-  const cached = sheetPageCsvCache.get(url)
-  if (cached && cached.expiresAt > Date.now()) return cached.csv
-  if (cached) sheetPageCsvCache.delete(url)
+  const cached = sheetPageCache.get(url)
+  if (cached && cached.expiresAt > Date.now()) return cached.page
+  if (cached) sheetPageCache.delete(url)
 
   let lastError: unknown
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const response = await fetch(url, { signal, cache: 'no-store' })
-      if (response.ok) {
-        const csv = await response.text()
-        sheetPageCsvCache.set(url, { csv, expiresAt: Date.now() + SHEET_PAGE_CACHE_TTL_MS })
-        if (sheetPageCsvCache.size > SHEET_PAGE_CACHE_MAX_ENTRIES) {
-          const oldestKey = sheetPageCsvCache.keys().next().value
-          if (oldestKey) sheetPageCsvCache.delete(oldestKey)
+      const response = await fetch(url, { signal, cache: 'no-store', credentials: 'include' })
+      const body = await response.json().catch(() => null) as (SheetOrderPage & { error?: string }) | null
+      if (response.ok && body && Array.isArray(body.orders)) {
+        const page: SheetOrderPage = {
+          orders: body.orders,
+          hasMore: Boolean(body.hasMore),
+          nextOffset: typeof body.nextOffset === 'number' ? body.nextOffset : null,
         }
-        return csv
+        sheetPageCache.set(url, { page, expiresAt: Date.now() + SHEET_PAGE_CACHE_TTL_MS })
+        if (sheetPageCache.size > SHEET_PAGE_CACHE_MAX_ENTRIES) {
+          const oldestKey = sheetPageCache.keys().next().value
+          if (oldestKey) sheetPageCache.delete(oldestKey)
+        }
+        return page
       }
-      const responseDetails = await response.json().catch(() => null) as { error?: string } | null
-      lastError = new Error(responseDetails?.error || `Spreadsheet request failed (${response.status})`)
+      lastError = new Error(body?.error || `Database request failed (${response.status})`)
       if (response.status < 500 && response.status !== 429) break
     } catch (cause) {
       if (signal?.aborted) throw cause
       lastError = cause
     }
-    if (attempt < 1) {
-      const delay = Math.min(900 * (2 ** attempt) + Math.random() * 350, 2_500)
+    if (attempt < 2) {
+      const delay = Math.min(700 * (2 ** attempt) + Math.random() * 250, 2_500)
       await new Promise((resolve) => setTimeout(resolve, delay))
     }
   }
-  throw lastError instanceof Error ? lastError : new Error('Spreadsheet request failed.')
+  throw lastError instanceof Error ? lastError : new Error('Database request failed.')
 }
 
 export async function fetchSheetOrdersPage(
   sheet: SheetDefinition,
   offset = 0,
-  parserState?: SheetOrderParserState,
+  _parserState?: SheetOrderParserState,
   signal?: AbortSignal,
   pageSize = 120,
 ): Promise<SheetOrderPage> {
   const params = new URLSearchParams({ gid: sheet.gid, offset: String(offset), limit: String(pageSize) })
   const url = `/api/sheets?${params.toString()}`
-  return parseOrdersPage(await fetchCsvWithRetry(url, signal), sheet, offset, parserState, pageSize)
+  return fetchSheetPageWithRetry(url, signal)
 }
 
 export async function fetchSheetOrders(sheet: SheetDefinition, signal?: AbortSignal): Promise<SheetOrder[]> {

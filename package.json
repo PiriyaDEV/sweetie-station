@@ -11,10 +11,14 @@
     "dev:vite": "vite",
     "dev:mock": "MOCK_API=1 vite --port 5199",
     "test:flows": "node --test tests/*.test.mjs",
-    "replace:excel": "node --env-file=.env scripts/replace-excel.mjs"
+    "replace:excel": "node --env-file=.env scripts/replace-excel.mjs",
+    "sync:be": "node --env-file=.env scripts/sync-master-to-db.mjs --target production",
+    "sync:be:local": "node --env-file=.env scripts/sync-master-to-db.mjs --target local",
+    "db:migrate:local": "netlify database migrations apply"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.8",
+    "@netlify/database": "^2.0.4",
     "@tailwindcss/vite": "^4.3.5",
     "i18next": "^27.0.1",
     "lucide-react": "^1.70.0",
@@ -31,8 +35,12 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
     "daisyui": "^5.7.50",
+    "netlify-cli": "27.17.0",
     "oxlint": "^1.90.0",
-    "typescript": "~7.0.2",
+    "typescript": "~6.0.3",
     "vite": "^8.3.6"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

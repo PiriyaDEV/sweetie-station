@@ -51,9 +51,10 @@ export function useLineContactByName(lineName: string, lineUserId = '') {
 
 export function LineAvatar({ lineName, lineUserId = '' }: { lineName: string; lineUserId?: string; size?: number; initials?: boolean }) {
   const contact = useLineContactByName(lineName, lineUserId)
-  const [failed, setFailed] = useState(false)
-  if (contact?.pictureUrl && !failed) {
-    return <img src={contact.pictureUrl} alt="" referrerPolicy="no-referrer" onError={() => setFailed(true)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+  const pictureUrl = contact?.pictureUrl ?? ''
+  const [failedPictureUrl, setFailedPictureUrl] = useState('')
+  if (pictureUrl && failedPictureUrl !== pictureUrl) {
+    return <img src={pictureUrl} alt="" referrerPolicy="no-referrer" onError={() => setFailedPictureUrl(pictureUrl)} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
   }
   // No LINE photo: show the Sweetie Station logo.
   return <img src={sweetieAvatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />

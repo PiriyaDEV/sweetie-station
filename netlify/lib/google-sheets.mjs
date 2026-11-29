@@ -22,16 +22,25 @@ function encodeBase64Url(value) {
 
 function getCredentials() {
   const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON
-  if (!raw) throw new Error('Google Sheets service account is not configured.')
   let credentials
-  try {
-    credentials = JSON.parse(raw)
-  } catch {
-    throw new Error('Google Sheets service account configuration is invalid.')
+  if (raw) {
+    try {
+      credentials = JSON.parse(raw)
+    } catch {
+      throw new Error('Google Sheets service account configuration is invalid.')
+    }
+  } else if (process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL && process.env.GOOGLE_PRIVATE_KEY) {
+    credentials = {
+      client_email: process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL,
+      private_key: process.env.GOOGLE_PRIVATE_KEY,
+    }
+  } else {
+    throw new Error('Google Sheets service account is not configured.')
   }
   if (!credentials.client_email || !credentials.private_key) {
     throw new Error('Google Sheets service account configuration is incomplete.')
   }
+  credentials.private_key = credentials.private_key.replaceAll('\\n', '\n')
   return credentials
 }
 
@@ -202,6 +211,37 @@ export async function getSpreadsheetSheets() {
     rowCount: properties.gridProperties?.rowCount ?? 0,
     columnCount: properties.gridProperties?.columnCount ?? 0,
   }))
+}
+
+export async function getSpreadsheetSheetsById(spreadsheetId) {
+  if (!/^[-\w]{20,}$/.test(String(spreadsheetId))) throw new Error('Invalid Google spreadsheet ID.')
+  const fields = encodeURIComponent('spreadsheetId,properties.title,sheets.properties(sheetId,title,gridProperties(rowCount,columnCount))')
+  const spreadsheet = await sheetsRequest(`spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=${fields}`)
+  return {
+    id: spreadsheet.spreadsheetId,
+    title: spreadsheet.properties?.title || '',
+    sheets: (spreadsheet.sheets ?? []).map(({ properties }) => ({
+      sheetId: String(properties.sheetId),
+      title: properties.title,
+      rowCount: properties.gridProperties?.rowCount ?? 0,
+      columnCount: properties.gridProperties?.columnCount ?? 0,
+    })),
+  }
+}
+
+export async function readSpreadsheetValuesById(spreadsheetId, sheets) {
+  if (!/^[-\w]{20,}$/.test(String(spreadsheetId))) throw new Error('Invalid Google spreadsheet ID.')
+  const params = new URLSearchParams({ valueRenderOption: 'FORMATTED_VALUE' })
+  for (const sheet of sheets) {
+    const lastColumn = Math.max(1, Math.min(Number(sheet.columnCount) || 702, 702))
+    const range = `${quoteSheetTitle(sheet.title)}!A1:${columnLabel(lastColumn - 1)}`
+    params.append('ranges', range)
+  }
+  const result = await sheetsRequest(`spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${params.toString()}`)
+  if (!Array.isArray(result.valueRanges) || result.valueRanges.length !== sheets.length) {
+    throw new Error('Google Sheets returned an incomplete master-data read.')
+  }
+  return result.valueRanges.map((entry) => entry.values ?? [])
 }
 
 export async function readSheetValuesByGid(gid, a1Range = 'A:ZZ') {
@@ -559,9 +599,10 @@ export async function writeGoogleSnapshot(snapshot) {
 const LINE_CONTACTS_SHEET = 'LINE Contacts'
 const LINE_CONTACT_HEADER = ['lineUserId', 'displayName', 'pictureUrl', 'updatedAt']
 
-async function ensureLineContactsSheet() {
+async function ensureLineContactsSheet(createIfMissing = true) {
   let spreadsheet = await getSpreadsheet()
   let sheet = spreadsheet.sheets?.find(({ properties }) => properties?.title === LINE_CONTACTS_SHEET)?.properties
+  if (!sheet && !createIfMissing) return null
   if (!sheet) {
     await sheetsRequest(`spreadsheets/${encodeURIComponent(SPREADSHEET_ID)}:batchUpdate`, {
       method: 'POST',
@@ -576,8 +617,9 @@ async function ensureLineContactsSheet() {
   return sheet
 }
 
-export async function readLineContacts() {
-  const sheet = await ensureLineContactsSheet()
+export async function readLineContacts(createIfMissing = true) {
+  const sheet = await ensureLineContactsSheet(createIfMissing)
+  if (!sheet) return []
   const { values } = await readSheetValuesByGid(sheet.sheetId, 'A:D')
   return values.slice(1)
     .filter((row) => row[0])
@@ -599,4 +641,21 @@ export async function upsertLineContact(contact) {
       body: JSON.stringify({ values: [row] }),
     })
   }
+}
+
+
+export async function readLineMessages() {
+  const sheet = (await getSpreadsheet()).sheets?.find(({ properties }) => properties?.title === 'LINE Messages')?.properties
+  if (!sheet) return []
+  const { values } = await readSheetValuesByGid(sheet.sheetId, 'A:F')
+  return values.slice(1)
+    .filter((row) => row[0])
+    .map((row) => ({
+      messageId: String(row[0] ?? ''),
+      lineUserId: String(row[1] ?? ''),
+      sender: String(row[2] ?? ''),
+      text: String(row[3] ?? ''),
+      timestamp: Number(row[4]) || 0,
+      unsent: ['true', '1', 'yes'].includes(String(row[5] ?? '').toLowerCase()),
+    }))
 }

@@ -12,9 +12,9 @@
   - `LINE Message` / `LINE Messages`
 - ไม่เขียนหรือลบข้อมูลใน Real Master Data
 - สร้าง JSON backup ของข้อมูลและสูตรทุกแท็บใน Demo Sheet ก่อนทำงานทุกครั้ง
-- แปลงชื่อแท็บและ GID ของแท็บที่เป็นยอดขาย/หิ้วให้เป็น `SheetDefinition` ที่แอปใช้ แล้วเขียน catalog ที่ `src/sheets.generated.ts`
-- ให้ parser ของแอปแปลงหัวคอลัมน์และแถวของชีตเป็นโครงสร้าง `SheetOrder`; ช่องที่ไม่มีหัวแต่มีข้อมูลจะถูกแสดงเป็น `ข้อมูลเพิ่มเติม <คอลัมน์>`
-- แยกภาพในคอลัมน์ `รายการ` ออกมาเป็น WebP data URLs ที่บีบอัดแล้ว เก็บในคอลัมน์ระบบ `Sweetie Image Data` ที่ซ่อนไว้ และเปลี่ยนหัวคอลัมน์ภาพเดิมเป็น `รูป` พร้อมเพิ่มคอลัมน์ `รายการ` ว่างสำหรับชื่อสินค้า
+- คัดลอกแท็บจาก master ไปยัง demo เพื่อเก็บ workbook สำหรับทดสอบแบบ spreadsheet
+- แยกภาพในคอลัมน์ `รายการ` ออกมาเป็น WebP data URLs ในคอลัมน์ระบบที่ซ่อนไว้ และสร้างคอลัมน์ชื่อสินค้า/รูปแบบเดียวกับแอป
+- **ไม่อัปเดต app catalog หรือ database**; ใช้ `npm run sync:be` สำหรับ Netlify Database และแอป
 
 Spreadsheet IDs ถูกกำหนดไว้ใน `scripts/replace-excel.mjs`:
 
@@ -74,7 +74,7 @@ python3 -m pip install -r scripts/requirements-image-transform.txt
 pnpm run replace:excel
 ```
 
-โหมดนี้อ่านชื่อแท็บและข้อมูลสำหรับ JSON backup แต่ **ไม่เปลี่ยนข้อมูลใน Google Sheets และไม่เขียน generated catalog** ตรวจรายการ `Tabs to copy`, `Tabs to replace`, `Tabs preserved` และ `App sheet definitions generated from master titles` ก่อน
+โหมดนี้อ่านชื่อแท็บและข้อมูลสำหรับ JSON backup แต่ **ไม่เปลี่ยนข้อมูลใน Google Sheets** ตรวจรายการ `Tabs to copy`, `Tabs to replace` และ `Tabs preserved` ก่อน
 
 ### 2. แทนข้อมูลจริง
 
@@ -82,18 +82,12 @@ pnpm run replace:excel
 pnpm run replace:excel --apply
 ```
 
-คำสั่งนี้แทนแท็บที่ไม่ใช่แท็บระบบใน Demo Sheet ด้วยแท็บจาก master สร้าง backup ก่อนเริ่ม อัปเดต `src/sheets.generated.ts` ให้ใช้ GID ใหม่ และแปลงโครงสร้างแท็บออเดอร์ดังนี้:
+คำสั่งนี้แทนแท็บที่ไม่ใช่แท็บระบบใน Demo Sheet ด้วยแท็บจาก master สร้าง backup ก่อนเริ่ม และแปลงโครงสร้างแท็บออเดอร์ใน demo ดังนี้:
 
 - เพิ่มคอลัมน์ว่าง `รายการ` สำหรับชื่อสินค้า
 - เปลี่ยนหัวคอลัมน์ภาพเดิมจาก `รายการ` เป็น `รูป` โดยรูปในชีตยังคงอยู่
 - สร้างคอลัมน์ `Sweetie Image Data` แบบซ่อนไว้สำหรับรูปที่แอปแสดง
 - แท็บอื่นยังถูก copy ไป Demo Sheet แต่ไม่แสดงเป็นหน้าออเดอร์ในแอป
-
-หลัง sync ให้ build/restart เว็บเพื่อใช้ catalog ล่าสุด:
-
-```bash
-pnpm run build
-```
 
 คำสั่งเทียบเท่าด้วย npm:
 
@@ -115,8 +109,8 @@ backups/replace-excel/
 
 ## รูปภาพในออเดอร์
 
-รูปภาพจะถูกดึงจาก XLSX export ของ master และผูกกับหมายเลขแถวในแท็บนั้น จากนั้นสคริปต์เขียน data URLs ที่บีบอัดแล้วลง `Sweetie Image Data`; แอปใช้คอลัมน์นี้แสดงรูป ส่วนรูปเดิมในชีตยังอยู่ใต้หัวข้อ `รูป`
+รูปภาพจะถูกดึงจาก XLSX export ของ master และผูกกับหมายเลขแถวในแท็บ demo จากนั้นสคริปต์เขียน data URLs ที่บีบอัดแล้วลง `Sweetie Image Data`; รูปเดิมในชีตยังอยู่ใต้หัวข้อ `รูป`
 
-JSON backup ของค่าจาก Values API ไม่รวมรูปภาพฝังในชีต อย่างไรก็ตาม XLSX export ที่ใช้แปลงรูปต้องเก็บไว้เป็นไฟล์ส่วนตัวและไม่ commit ขึ้น GitHub
+JSON backup ของค่าจาก Values API ไม่รวมรูปภาพฝังในชีต ส่วน XLSX export ที่ใช้แปลงรูปต้องเก็บไว้เป็นไฟล์ส่วนตัวและไม่ commit ขึ้น GitHub
 
 แท็บ `รองเท้า belle` ถูก copy ไป Demo Sheet ตามปกติ แต่ไม่ได้สร้าง entry ใน app catalog เพราะไม่มีโครงสร้างวันที่/ออเดอร์ที่แอปรองรับในตอนนี้

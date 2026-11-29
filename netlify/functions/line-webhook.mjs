@@ -1,5 +1,5 @@
 import { validLineSignature, fetchLineProfile, userIdsFromEvents } from '../lib/line.mjs'
-import { upsertLineContact } from '../lib/google-sheets.mjs'
+import { upsertLineContact } from '../lib/database.mjs'
 
 // Public endpoint called by LINE. Authenticated only by the x-line-signature header.
 export default async function handler(request) {

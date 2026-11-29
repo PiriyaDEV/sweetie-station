@@ -1,6 +1,6 @@
 import { getStore } from '@netlify/blobs'
 import { jsonResponse, sameOriginRequest, sessionCookie, createSessionToken, getSessionSecret, hasValidSession } from '../lib/session.mjs'
-import { readGoogleSnapshot, writeGoogleSnapshot } from '../lib/google-sheets.mjs'
+import { readAppState, writeAppState } from '../lib/database.mjs'
 
 const LEGACY_SNAPSHOT_KEY = 'snapshot.json'
 const MAX_SNAPSHOT_BYTES = 5 * 1024 * 1024
@@ -32,14 +32,12 @@ async function readLegacyNetlifySnapshot() {
 }
 
 async function readOrMigrateSnapshot() {
-  const googleSnapshot = await readGoogleSnapshot()
-  if (googleSnapshot) return googleSnapshot
-
-  // Import the previous Netlify snapshot once, then Google Sheets becomes the source of truth.
+  const databaseSnapshot = await readAppState()
+  if (databaseSnapshot) return databaseSnapshot
   const legacySnapshot = await readLegacyNetlifySnapshot()
   if (!legacySnapshot) return null
   legacySnapshot.updatedAt = Date.now()
-  await writeGoogleSnapshot(legacySnapshot)
+  await writeAppState(legacySnapshot)
   return legacySnapshot
 }
 
@@ -56,9 +54,9 @@ export default async function handler(request) {
   if (request.method === 'GET') {
     try {
       const snapshot = await readOrMigrateSnapshot()
-      return jsonResponse(200, { snapshot, storage: 'google-sheets' }, headers)
+      return jsonResponse(200, { snapshot, storage: 'netlify-database' }, headers)
     } catch {
-      return jsonResponse(500, { error: 'Could not read app data from Google Sheets.' }, headers)
+      return jsonResponse(500, { error: 'Could not read app data from Netlify Database.' }, headers)
     }
   }
 
@@ -80,9 +78,9 @@ export default async function handler(request) {
 
   try {
     snapshot.updatedAt = Date.now()
-    const result = await writeGoogleSnapshot(snapshot)
-    return jsonResponse(200, { ok: true, updatedAt: result.updatedAt, rowsWritten: result.rowsWritten, storage: 'google-sheets' }, headers)
+    const result = await writeAppState(snapshot)
+    return jsonResponse(200, { ok: true, updatedAt: result.updatedAt, storage: 'netlify-database' }, headers)
   } catch {
-    return jsonResponse(500, { error: 'Could not save app data to Google Sheets.' }, headers)
+    return jsonResponse(500, { error: 'Could not save app data to Netlify Database.' }, headers)
   }
 }

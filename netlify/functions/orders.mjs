@@ -1,5 +1,5 @@
-import { getSessionSecret, hasValidSession, jsonResponse, sameOriginRequest, sessionCookie, createSessionToken } from '../lib/session.mjs'
-import { writeOrderToSheet } from '../lib/google-sheets.mjs'
+import { getSessionSecret, hasValidSession, jsonResponse, sessionCookie, createSessionToken, sameOriginRequest } from '../lib/session.mjs'
+import { upsertOrder } from '../lib/database.mjs'
 
 const MAX_ORDER_BYTES = 5 * 1024 * 1024
 
@@ -10,7 +10,7 @@ function isRecord(value) {
 export default async function handler(request) {
   const secret = getSessionSecret()
   const adminUsername = process.env.SWEETIE_ADMIN_USERNAME || 'admin'
-  if (!secret) return jsonResponse(503, { error: 'Google Sheets access is not configured.' })
+  if (!secret) return jsonResponse(503, { error: 'Database access is not configured.' })
 
   const session = hasValidSession(request)
   if (!session || session.username !== adminUsername) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
@@ -29,16 +29,16 @@ export default async function handler(request) {
   } catch {
     return jsonResponse(400, { error: 'Invalid order request.' }, headers)
   }
-  if (!isRecord(body) || !/^\d+$/.test(String(body.gid ?? '')) || !isRecord(body.order) || !Array.isArray(body.order.lines) || body.order.lines.length === 0) {
-    return jsonResponse(400, { error: 'A sheet ID and at least one order item are required.' }, headers)
+  if (!isRecord(body) || typeof body.gid !== 'string' || !/^[\w-]{1,120}$/.test(body.gid) || !isRecord(body.order) || !Array.isArray(body.order.lines) || body.order.lines.length === 0) {
+    return jsonResponse(400, { error: 'A database sheet ID and at least one order item are required.' }, headers)
   }
 
   try {
-    const result = await writeOrderToSheet(body.gid, body.order, request.method === 'PUT')
+    const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Could not save the order to Google Sheets.'
-    const status = /not found|no header|required .* columns|could not find|invalid|too large|has no items/i.test(message) ? 400 : 502
+    const message = error instanceof Error ? error.message : 'Could not save the order to Netlify Database.'
+    const status = /not found|does not exist|too large|at least one/i.test(message) ? 400 : 500
     return jsonResponse(status, { error: message }, headers)
   }
 }

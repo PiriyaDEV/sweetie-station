@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { pathToFileURL } from 'node:url'
-import { renderGeneratedCatalog, transformMasterSheets } from './sheet-transform.mjs'
+import { transformMasterSheets } from './sheet-transform.mjs'
 
 const SOURCE_SPREADSHEET_ID = '1rCwTpxSX0dCoqa7qFBaVEOGGcpmkyVZkWbECbDNlp6s'
 const TARGET_SPREADSHEET_ID = '1Y5z_jWtQd5-dxG_hWQlHYWNWtR4giR6k8tAwpmqRF5w'
@@ -459,12 +459,8 @@ export async function runReplacement({ apply = false } = {}) {
     const copiedSheets = await replaceTabs(sheetsRequest, source, target, plan)
     const transformed = transformMasterSheets(source.title, copiedSheets)
     const imageSummary = await transformCopiedTabsForApp(sheetsRequest, target.id, copiedSheets, transformed.definitions, extractedImages)
-    console.log(`Image/column transform applied: ${imageSummary.transformedTabs} app tabs, ${imageSummary.imageCells} image rows, ${imageSummary.imageObjects} images.`)
-    const catalogPath = resolve(REPO_ROOT, 'src', 'sheets.generated.ts')
-    const temporaryCatalogPath = `${catalogPath}.tmp`
-    await writeFile(temporaryCatalogPath, renderGeneratedCatalog(transformed.definitions), { flag: 'w' })
-    await rename(temporaryCatalogPath, catalogPath)
-    console.log(`App sheet catalog generated: ${catalogPath}`)
+    console.log(`Demo Excel mirror transformed: ${imageSummary.transformedTabs} tabs, ${imageSummary.imageCells} image rows, ${imageSummary.imageObjects} images.`)
+    console.log('The app uses Netlify Database; run `npm run sync:be` to refresh its data.')
   } catch (error) {
     throw new Error(`Replacement stopped or app catalog generation failed. The JSON backup is at ${backupPath}. ${error.message}`)
   }

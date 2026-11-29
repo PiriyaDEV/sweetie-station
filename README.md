@@ -30,3 +30,7 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+
+## Data storage and sync
+
+The application uses Netlify Database for orders, item images, settings, expenses, and LINE contacts. To import the current master workbook, follow [`docs/sync-be.md`](docs/sync-be.md) and run `npm run sync:be` after the production database branch has been provisioned. The demo spreadsheet remains a separate mirror; its optional refresh workflow is documented in [`docs/replace-excel.md`](docs/replace-excel.md).
