@@ -552,7 +552,8 @@ export default function ImagePage() {
               <p>{t('image.description')}</p>
             </div>
 
-            <fieldset className="image-tool-alignment image-tool-mode-picker">
+            <div className="image-tool-composer-panel">
+              <fieldset className="image-tool-alignment image-tool-mode-picker">
               <legend>{t('image.mode')}</legend>
               <div className="image-tool-alignment-options image-tool-format-options">
                 {(['normal', 'multiple'] as const).map((mode) => (
@@ -665,7 +666,8 @@ export default function ImagePage() {
             </details>}
 
 
-            {status && <p className="image-tool-status" role="status">{status}</p>}
+              {status && <p className="image-tool-status" role="status">{status}</p>}
+            </div>
             {images.length > 0 && (
               <section className="image-tool-previews" aria-label={t('image.previews')}>
                 {images.map((image, index) => {
@@ -730,6 +732,13 @@ export default function ImagePage() {
                           </div>}
                         </>}
                         {!previewIsCurrent && !isEditingPosition && <div className="image-tool-preview-pending" role="status" aria-live="polite" onContextMenu={(event) => event.preventDefault()}>{t('image.preparingPreview')}</div>}
+                      </div>
+                      {composedPreviewUrl && !isEditingPosition && <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>}
+                      {isEditingPosition && <p className="image-tool-drag-hint">{t('image.dragHint')}</p>}
+                      <div className="image-tool-card-footer">
+                        <span className="image-tool-file-name" title={image.file.name}>{image.file.name}</span>
+                        <button type="button" className="image-tool-card-action image-tool-delete" onClick={() => removeImage(image.id)} aria-label={t('image.remove', { name: image.file.name })}><Trash2 size={17} /></button>
+                        <button type="button" className={`image-tool-card-action image-tool-edit-position${isEditingPosition ? ' active' : ''}`} onClick={() => setEditingPositionImageId((current) => current === image.id ? null : image.id)} aria-pressed={isEditingPosition} aria-label={t(isEditingPosition ? 'image.finishPosition' : 'image.editPosition')} disabled={!imageCaption.trim()}><Pencil size={17} /></button>
                       </div>
                       {captionMode === 'multiple' && <div className="image-tool-caption-card">
                         {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type))}
@@ -814,13 +823,6 @@ export default function ImagePage() {
                           </fieldset>}
                         </div>
                       </details>}
-                      {composedPreviewUrl && !isEditingPosition && <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>}
-                      {isEditingPosition && <p className="image-tool-drag-hint">{t('image.dragHint')}</p>}
-                      <div className="image-tool-card-footer">
-                        <span className="image-tool-file-name" title={image.file.name}>{image.file.name}</span>
-                        <button type="button" className="image-tool-card-action image-tool-delete" onClick={() => removeImage(image.id)} aria-label={t('image.remove', { name: image.file.name })}><Trash2 size={17} /></button>
-                        <button type="button" className={`image-tool-card-action image-tool-edit-position${isEditingPosition ? ' active' : ''}`} onClick={() => setEditingPositionImageId((current) => current === image.id ? null : image.id)} aria-pressed={isEditingPosition} aria-label={t(isEditingPosition ? 'image.finishPosition' : 'image.editPosition')} disabled={!imageCaption.trim()}><Pencil size={17} /></button>
-                      </div>
                     </article>
                   )
                 })}
