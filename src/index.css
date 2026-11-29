@@ -1047,8 +1047,10 @@ html, body, #root { background: #fff !important; }
 .image-tool-format-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .image-tool-upload-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 8px; }
 .image-tool-clear { display: inline-flex; min-height: 66px; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--mist-strong); border-radius: 16px; padding: 0 12px; background: #fff2f6; color: var(--pink-ink); font-size: 12px; font-weight: 700; }
+.image-tool-clear:disabled { opacity: .45; }
 .image-tool-upload-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 8px; }
 .image-tool-clear { display: inline-flex; min-height: 66px; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--mist-strong); border-radius: 16px; padding: 0 12px; background: #fff2f6; color: var(--pink-ink); font-size: 12px; font-weight: 700; }
+.image-tool-clear:disabled { opacity: .45; }
 .image-tool-upload { position: relative; display: flex; min-height: 66px; align-items: center; gap: 12px; border: 1px dashed #e7a6bd; border-radius: 16px; padding: 12px 14px; background: #fff8fb; color: var(--pink-ink); cursor: pointer; }
 .image-tool-upload input { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
 .image-tool-upload span { display: grid; gap: 2px; }
@@ -1057,6 +1059,8 @@ html, body, #root { background: #fff !important; }
 .image-tool-previews { display: grid; gap: 18px; }
 .image-tool-save-hint { margin: 8px 12px 0; color: var(--muted); font-size: 12px; text-align: center; }
 .image-tool-caption-card { display: grid; gap: 8px; padding: 12px 12px 0; }
+.image-tool-caption-type { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ink); font-size: 13px; font-weight: 700; }
+.image-tool-caption-type select { min-height: 38px; width: auto; min-width: 136px; }
 .image-tool-item-settings { margin: 10px 12px 0; }
 .image-tool-caption-actions { display: flex; gap: 8px; }
 .image-tool-caption-action { display: inline-flex; min-height: 40px; flex: 1; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--mist-strong); border-radius: 12px; padding: 0 10px; background: #fff8fb; color: var(--pink-ink); font-size: 12px; font-weight: 700; }

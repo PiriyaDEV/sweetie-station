@@ -6,6 +6,7 @@ import sweetieLogo from './assets/sweetie-logo.webp'
 
 type TextAlignment = 'left' | 'center' | 'right'
 type CaptionMode = 'normal' | 'multiple'
+type CaptionType = 'custom' | 'price'
 type FontSizeChoice = 'small' | 'medium' | 'large'
 type AspectMode = 'original' | 'square'
 type WatermarkOrientation = 'straight' | 'diagonal'
@@ -13,11 +14,11 @@ type TextColorChoice = 'black' | 'pink'
 type CaptionPosition = { x: number; y: number } | null
 type ImageStyleSettings = { alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; textColor: TextColorChoice; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation }
 type CaptionDrag = { imageId: string; mode: 'move'; offsetX: number; offsetY: number } | { imageId: string; mode: 'resize'; startX: number; startWidth: number }
-type LocalImage = { id: string; file: File; url: string; caption?: string; naturalWidth?: number; naturalHeight?: number; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
-type SavedImageSettings = { caption: string; alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation; textColor: TextColorChoice }
+type LocalImage = { id: string; file: File; url: string; caption?: string; captionType?: CaptionType; naturalWidth?: number; naturalHeight?: number; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
+type SavedImageSettings = { caption: string; captionType: CaptionType; alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation; textColor: TextColorChoice }
 const IMAGE_SETTINGS_KEY = 'sweetie-image-composer-settings-v3'
 const PREVIOUS_IMAGE_SETTINGS_KEYS = ['sweetie-image-composer-settings-v2', 'sweetie-image-composer-settings-v1'] as const
-const DEFAULT_IMAGE_SETTINGS: SavedImageSettings = { caption: '', alignment: 'center', fontSizeChoice: 'small', aspectMode: 'original', showLogo: false, showWatermark: false, watermarkOrientation: 'diagonal', textColor: 'pink' }
+const DEFAULT_IMAGE_SETTINGS: SavedImageSettings = { caption: '', captionType: 'custom', alignment: 'center', fontSizeChoice: 'small', aspectMode: 'original', showLogo: false, showWatermark: false, watermarkOrientation: 'diagonal', textColor: 'pink' }
 const DEFAULT_CAPTION_WIDTH = 0.92
 
 function readImageSettings(): SavedImageSettings {
@@ -30,6 +31,7 @@ function readImageSettings(): SavedImageSettings {
     const candidate = saved as Partial<SavedImageSettings>
     return {
       caption: typeof candidate.caption === 'string' && !['รูปจะอยู่บนอุปกรณ์นี้เท่านั้น และจะไม่บันทึกลง Google Sheets หรือ Excel', 'Photos stay on this device and are not saved to Google Sheets or Excel.'].includes(candidate.caption.trim()) ? candidate.caption : DEFAULT_IMAGE_SETTINGS.caption,
+      captionType: candidate.captionType === 'price' ? 'price' : 'custom',
       alignment: candidate.alignment === 'left' || candidate.alignment === 'right' ? candidate.alignment : 'center',
       fontSizeChoice: isMigratingDefaults ? 'small' : candidate.fontSizeChoice === 'small' || candidate.fontSizeChoice === 'large' ? candidate.fontSizeChoice : 'medium',
       aspectMode: candidate.aspectMode === 'square' ? 'square' : 'original',
@@ -241,8 +243,9 @@ export default function ImagePage() {
   const [images, setImages] = useState<LocalImage[]>([])
   const [initialSettings] = useState<SavedImageSettings>(readImageSettings)
   const [caption, setCaption] = useState(initialSettings.caption)
+  const [captionType, setCaptionType] = useState<CaptionType>(initialSettings.captionType)
   const [captionMode, setCaptionMode] = useState<CaptionMode>('normal')
-  const [captionClipboard, setCaptionClipboard] = useState<{ text: string; sourceImageId: string } | null>(null)
+  const [captionClipboard, setCaptionClipboard] = useState<{ text: string; type: CaptionType; sourceImageId: string } | null>(null)
   const [alignment, setAlignment] = useState<TextAlignment>(initialSettings.alignment)
   const [fontSizeChoice, setFontSizeChoice] = useState<FontSizeChoice>(initialSettings.fontSizeChoice)
   const [aspectMode, setAspectMode] = useState<AspectMode>(initialSettings.aspectMode)
@@ -260,8 +263,8 @@ export default function ImagePage() {
   const captionDrag = useRef<CaptionDrag | null>(null)
   const urls = useRef(new Set<string>())
   const previewRenderKey = JSON.stringify([
-    captionMode, caption, alignment, fontScale, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation,
-    images.map(({ id, caption: imageCaption, captionPosition, captionWidth, alignment: imageAlignment, fontSizeChoice: imageFontSize, aspectMode: imageAspectMode, textColor: imageTextColor, showLogo: imageShowLogo, showWatermark: imageShowWatermark, watermarkOrientation: imageWatermarkOrientation }) => [id, imageCaption ?? '', captionPosition, captionWidth, imageAlignment, imageFontSize, imageAspectMode, imageTextColor, imageShowLogo, imageShowWatermark, imageWatermarkOrientation]),
+    captionMode, caption, captionType, alignment, fontScale, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation,
+    images.map(({ id, caption: imageCaption, captionType: imageCaptionType, captionPosition, captionWidth, alignment: imageAlignment, fontSizeChoice: imageFontSize, aspectMode: imageAspectMode, textColor: imageTextColor, showLogo: imageShowLogo, showWatermark: imageShowWatermark, watermarkOrientation: imageWatermarkOrientation }) => [id, imageCaption ?? '', imageCaptionType ?? 'custom', captionPosition, captionWidth, imageAlignment, imageFontSize, imageAspectMode, imageTextColor, imageShowLogo, imageShowWatermark, imageWatermarkOrientation]),
   ])
   const previewIsCurrent = composedPreviewKey === previewRenderKey
 
@@ -287,11 +290,11 @@ export default function ImagePage() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(IMAGE_SETTINGS_KEY, JSON.stringify({ caption, alignment, fontSizeChoice, aspectMode, showLogo, showWatermark, watermarkOrientation, textColor } satisfies SavedImageSettings))
+      localStorage.setItem(IMAGE_SETTINGS_KEY, JSON.stringify({ caption, captionType, alignment, fontSizeChoice, aspectMode, showLogo, showWatermark, watermarkOrientation, textColor } satisfies SavedImageSettings))
     } catch {
       // Keep using in-memory settings when browser storage is unavailable.
     }
-  }, [caption, alignment, fontSizeChoice, aspectMode, showLogo, showWatermark, watermarkOrientation, textColor])
+  }, [caption, captionType, alignment, fontSizeChoice, aspectMode, showLogo, showWatermark, watermarkOrientation, textColor])
 
   useEffect(() => {
     let cancelled = false
@@ -305,7 +308,11 @@ export default function ImagePage() {
 
     void Promise.all(images.map(async (image) => {
       try {
-        const imageCaption = captionMode === 'multiple' ? image.caption ?? '' : caption
+        const imageCaptionValue = captionMode === 'multiple' ? image.caption ?? '' : caption
+        const imageCaptionType = captionMode === 'multiple' ? image.captionType ?? captionType : captionType
+        const imageCaption = imageCaptionType === 'price' && imageCaptionValue.trim()
+          ? t('image.priceCaptionFormat', { number: imageCaptionValue.trim() })
+          : imageCaptionValue
         const imageAlignment = captionMode === 'multiple' ? image.alignment ?? alignment : alignment
         const imageFontScale = FONT_SCALE[captionMode === 'multiple' ? image.fontSizeChoice ?? fontSizeChoice : fontSizeChoice]
         const imageAspectMode = captionMode === 'multiple' ? image.aspectMode ?? aspectMode : aspectMode
@@ -333,7 +340,7 @@ export default function ImagePage() {
     })
 
     return () => { cancelled = true }
-  }, [images, caption, captionMode, alignment, fontScale, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation, editingPositionImageId, previewRenderKey, t])
+  }, [images, caption, captionType, captionMode, alignment, fontScale, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation, editingPositionImageId, previewRenderKey, t])
 
   const clearComposedPreviews = () => {
     previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
@@ -348,7 +355,7 @@ export default function ImagePage() {
       const url = URL.createObjectURL(file)
       return {
         id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, url,
-        ...(captionMode === 'multiple' ? { caption: '', alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation } : {}),
+        ...(captionMode === 'multiple' ? { caption: '', captionType, alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation } : {}),
         captionPosition: null,
         captionWidth: DEFAULT_CAPTION_WIDTH,
       }
@@ -371,6 +378,7 @@ export default function ImagePage() {
       setImages((current) => current.map((image) => ({
         ...image,
         caption: image.caption ?? caption,
+        captionType: image.captionType ?? captionType,
         alignment: image.alignment ?? alignment,
         fontSizeChoice: image.fontSizeChoice ?? fontSizeChoice,
         aspectMode: image.aspectMode ?? aspectMode,
@@ -382,18 +390,53 @@ export default function ImagePage() {
     }
   }
 
-  const setImageCaption = (id: string, text: string) => {
-    setImages((current) => current.map((image) => image.id === id ? { ...image, caption: text } : image))
+  const setImageCaption = (id: string, text: string, type?: CaptionType) => {
+    setImages((current) => current.map((image) => image.id === id ? { ...image, caption: text, ...(type ? { captionType: type } : {}) } : image))
   }
 
   const setImageStyle = (id: string, patch: Partial<ImageStyleSettings>) => {
     setImages((current) => current.map((image) => image.id === id ? { ...image, ...patch } : image))
   }
 
-  const copyImageCaption = (id: string, text: string) => {
-    setCaptionClipboard({ text, sourceImageId: id })
+  const copyImageCaption = (id: string, text: string, type: CaptionType) => {
+    setCaptionClipboard({ text, type, sourceImageId: id })
     if (navigator.clipboard?.writeText) void navigator.clipboard.writeText(text).catch(() => {})
   }
+
+  const pasteCaption = async (currentType: CaptionType, apply: (text: string, type: CaptionType) => void) => {
+    let systemText: string | null = null
+    try {
+      systemText = navigator.clipboard?.readText ? await navigator.clipboard.readText() : null
+    } catch {
+      // Clipboard access can be denied; fall back to text copied within this screen.
+    }
+
+    const hasSystemText = systemText !== null && systemText.length > 0
+    const matchesInternalCopy = hasSystemText && captionClipboard?.text === systemText
+    const text = matchesInternalCopy ? captionClipboard.text : hasSystemText ? systemText : captionClipboard?.text
+    const type = matchesInternalCopy ? captionClipboard.type : hasSystemText ? currentType : captionClipboard?.type ?? currentType
+    if (text === undefined || text === null) return
+    apply(type === 'price' ? text.replace(/\D/g, '') : text, type)
+  }
+
+  const changeNormalCaptionType = (type: CaptionType) => {
+    setCaptionType(type)
+    if (type === 'price') setCaption((current) => current.replace(/\D/g, ''))
+  }
+
+  const changeImageCaptionType = (id: string, text: string, type: CaptionType) => {
+    setImageCaption(id, type === 'price' ? text.replace(/\D/g, '') : text, type)
+  }
+
+  const renderCaptionTypePicker = (value: CaptionType, onChange: (type: CaptionType) => void) => (
+    <label className="image-tool-caption-type">
+      <span>{t('image.captionType')}</span>
+      <select className="select select-bordered" value={value} onChange={(event) => onChange(event.target.value as CaptionType)}>
+        <option value="custom">{t('image.captionCustom')}</option>
+        <option value="price">{t('image.captionPrice')}</option>
+      </select>
+    </label>
+  )
 
   const clearImages = () => {
     urls.current.forEach((url) => URL.revokeObjectURL(url))
@@ -401,6 +444,8 @@ export default function ImagePage() {
     clearComposedPreviews()
     setImages([])
     setCaption('')
+    setCaptionType('custom')
+    setCaptionClipboard(null)
     setEditingPositionImageId(null)
     captionDrag.current = null
     setStatus('')
@@ -497,15 +542,18 @@ export default function ImagePage() {
             </fieldset>
 
             {captionMode === 'normal' ? <div className="image-tool-normal-caption">
+              {renderCaptionTypePicker(captionType, changeNormalCaptionType)}
               <label className="field image-tool-text-field">
                 <span>{t('image.textLabel')}</span>
-                <textarea className="textarea textarea-bordered" rows={3} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder={t('image.textPlaceholder')} />
+                {captionType === 'price' ? (
+                  <input className="input input-bordered" type="text" inputMode="numeric" pattern="[0-9]*" value={caption} onChange={(event) => setCaption(event.target.value.replace(/\D/g, ''))} placeholder={t('image.pricePlaceholder')} />
+                ) : <textarea className="textarea textarea-bordered" rows={3} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder={t('image.textPlaceholder')} />}
               </label>
               <div className="image-tool-caption-actions">
-                <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption('normal', caption)}>
+                <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption('normal', caption, captionType)}>
                   <Copy size={16} />{captionClipboard?.sourceImageId === 'normal' ? t('image.copiedText') : t('image.copyText')}
                 </button>
-                <button type="button" className="image-tool-caption-action" onClick={() => { if (captionClipboard) setCaption(captionClipboard.text) }} disabled={!captionClipboard}>
+                <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(captionType, (text, type) => { setCaption(text); setCaptionType(type) })}>
                   <ClipboardPaste size={16} />{t('image.pasteText')}
                 </button>
               </div>
@@ -517,7 +565,7 @@ export default function ImagePage() {
                 <ImagePlus size={21} />
                 <span><strong>{t('image.upload')}</strong><small>{t('image.uploadHint')}</small></span>
               </label>
-              {images.length > 0 && <button type="button" className="image-tool-clear" onClick={clearImages}><Trash2 size={17} />{t('image.clearImages')}</button>}
+              <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}><Trash2 size={17} />{t('image.clearImages')}</button>
             </div>
 
             {captionMode === 'normal' && <details className="image-tool-settings">
@@ -610,7 +658,11 @@ export default function ImagePage() {
                   const previewWidth = Math.min(output.width, 560 * ratio, 1800)
                   const isEditingPosition = editingPositionImageId === image.id
                   const imageCaptionWidth = image.captionWidth ?? DEFAULT_CAPTION_WIDTH
-                  const imageCaption = captionMode === 'multiple' ? image.caption ?? '' : caption
+                  const imageCaptionValue = captionMode === 'multiple' ? image.caption ?? '' : caption
+                  const imageCaptionType = captionMode === 'multiple' ? image.captionType ?? captionType : captionType
+                  const imageCaption = imageCaptionType === 'price' && imageCaptionValue.trim()
+                    ? t('image.priceCaptionFormat', { number: imageCaptionValue.trim() })
+                    : imageCaptionValue
                   const imageCaptionPosition = image.captionPosition ?? null
                   const composedPreviewUrl = previewIsCurrent ? composedPreviewUrls[image.id] : undefined
                   return (
@@ -655,15 +707,18 @@ export default function ImagePage() {
                         {!previewIsCurrent && !isEditingPosition && <div className="image-tool-preview-pending" role="status" aria-live="polite" onContextMenu={(event) => event.preventDefault()}>{t('image.preparingPreview')}</div>}
                       </div>
                       {captionMode === 'multiple' && <div className="image-tool-caption-card">
+                        {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type))}
                         <label className="field image-tool-text-field">
                           <span>{t('image.captionForImage', { number: index + 1 })}</span>
-                          <textarea className="textarea textarea-bordered" rows={3} value={imageCaption} onChange={(event) => setImageCaption(image.id, event.target.value)} placeholder={t('image.textPlaceholder')} />
+                          {imageCaptionType === 'price' ? (
+                            <input className="input input-bordered" type="text" inputMode="numeric" pattern="[0-9]*" value={imageCaptionValue} onChange={(event) => setImageCaption(image.id, event.target.value.replace(/\D/g, ''))} placeholder={t('image.pricePlaceholder')} />
+                          ) : <textarea className="textarea textarea-bordered" rows={3} value={imageCaptionValue} onChange={(event) => setImageCaption(image.id, event.target.value)} placeholder={t('image.textPlaceholder')} />}
                         </label>
                         <div className="image-tool-caption-actions">
-                          <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption(image.id, imageCaption)}>
+                          <button type="button" className="image-tool-caption-action" onClick={() => copyImageCaption(image.id, imageCaptionValue, imageCaptionType)}>
                             <Copy size={16} />{captionClipboard?.sourceImageId === image.id ? t('image.copiedText') : t('image.copyText')}
                           </button>
-                          <button type="button" className="image-tool-caption-action" onClick={() => { if (captionClipboard) setImageCaption(image.id, captionClipboard.text) }} disabled={!captionClipboard}>
+                          <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(imageCaptionType, (text, type) => setImageCaption(image.id, text, type))}>
                             <ClipboardPaste size={16} />{t('image.pasteText')}
                           </button>
                         </div>
