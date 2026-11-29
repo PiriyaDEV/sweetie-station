@@ -9,6 +9,47 @@ function normalizedHeader(value) {
   return text(value).toLocaleLowerCase('th-TH').replace(/[\s()（）]/g, '')
 }
 
+function normalizedContactHeader(value) {
+  return text(value).toLocaleLowerCase('en').replace(/[^a-z0-9]/g, '')
+}
+
+export function parseLineContacts(tabs) {
+  const normalizedTitle = (value) => text(value).toLocaleLowerCase('en').replace(/[^a-z0-9]/g, '')
+  const tab = tabs.find((candidate) => ['linecontact', 'linecontacts'].includes(normalizedTitle(candidate.title)))
+  if (!tab) return []
+
+  const headers = tab.headers || []
+  const indexOf = (aliases) => headers.findIndex((header) => aliases.includes(normalizedContactHeader(header)))
+  const lineUserIdIndex = indexOf(['lineuserid', 'userid'])
+  const displayNameIndex = indexOf(['displayname', 'name'])
+  const pictureUrlIndex = indexOf(['pictureurl', 'profilepictureurl', 'imageurl'])
+  const updatedAtIndex = indexOf(['updatedat', 'updated'])
+  if (lineUserIdIndex < 0) return []
+
+  const contacts = new Map()
+  for (const row of tab.rows || []) {
+    const cells = row.cells || []
+    const lineUserId = text(cells[lineUserIdIndex])
+    if (!lineUserId) continue
+    const rawUpdatedAt = text(cells[updatedAtIndex])
+    const numericUpdatedAt = Number(rawUpdatedAt)
+    const updatedAt = Number.isFinite(numericUpdatedAt) && rawUpdatedAt !== ''
+      ? numericUpdatedAt
+      : Number.isFinite(Date.parse(rawUpdatedAt)) ? Date.parse(rawUpdatedAt) : 0
+    const existing = contacts.get(lineUserId)
+    const displayName = displayNameIndex < 0 ? '' : text(cells[displayNameIndex])
+    const pictureUrl = pictureUrlIndex < 0 ? '' : text(cells[pictureUrlIndex])
+    const isNewer = !existing || updatedAt >= existing.updatedAt
+    contacts.set(lineUserId, {
+      lineUserId,
+      displayName: displayName && isNewer ? displayName : existing?.displayName || displayName,
+      pictureUrl: pictureUrl && isNewer ? pictureUrl : existing?.pictureUrl || pictureUrl,
+      updatedAt: Math.max(existing?.updatedAt || 0, updatedAt),
+    })
+  }
+  return [...contacts.values()]
+}
+
 function columnLabel(index) {
   let value = index + 1
   let label = ''

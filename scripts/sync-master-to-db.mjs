@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { getDatabase } from '@netlify/database'
 import { normalizeMasterWorkbook } from '../netlify/lib/master-transform.mjs'
-import { getSpreadsheetSheetsById, readGoogleSnapshot, readLineContacts, readLineMessages, readSpreadsheetValuesById } from '../netlify/lib/google-sheets.mjs'
+import { getSpreadsheetSheetsById, readGoogleSnapshot, readLineMessages, readSpreadsheetValuesById } from '../netlify/lib/google-sheets.mjs'
 import { renderGeneratedCatalog } from './sheet-transform.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -58,7 +58,7 @@ export function getProductionDatabaseConnectionString(environment = process.env)
   return connectionString
 }
 
-async function resolveDatabaseConnectionString(target) {
+export async function resolveDatabaseConnectionString(target) {
   if (target === 'production') {
     const override = getProductionDatabaseConnectionString()
     if (override) return override
@@ -122,12 +122,11 @@ async function insertBatches(client, table, columns, rows, { batchSize = INSERT_
 }
 
 async function readLegacyDemoData() {
-  const [snapshot, contacts, messages] = await Promise.all([
+  const [snapshot, messages] = await Promise.all([
     readGoogleSnapshot().catch(() => null),
-    readLineContacts(false).catch(() => []),
     readLineMessages().catch(() => []),
   ])
-  return { snapshot, contacts, messages }
+  return { snapshot, messages }
 }
 
 async function seedLegacyAppData(client, legacy) {
@@ -148,14 +147,6 @@ async function seedLegacyAppData(client, legacy) {
          VALUES ($1,$2,'',$3,$4,$5,$2,NULL,1000,TRUE,$6,$7) ON CONFLICT (id) DO NOTHING`,
         [id, String(sheet.customName || sheet.title || 'Custom sheet'), sheet.kind, sheet.monthKey, Number(sheet.year) || new Date().getFullYear(), nextRow, Date.now()],
       )
-    }
-  }
-  if (legacy.contacts.length) {
-    const current = await client.query('SELECT COUNT(*)::int AS count FROM line_contacts')
-    if (Number(current.rows[0]?.count || 0) === 0) {
-      await insertBatches(client, 'line_contacts', ['line_user_id','display_name','picture_url','updated_at'], legacy.contacts.map((item) => [
-        String(item.lineUserId), String(item.displayName || ''), String(item.pictureUrl || ''), Number(item.updatedAt) || Date.now(),
-      ]), { suffix: 'ON CONFLICT (line_user_id) DO NOTHING' })
     }
   }
   if (legacy.messages.length) {

@@ -29,3 +29,11 @@ test('rejects non-PostgreSQL production connection URLs', async () => {
   const { getProductionDatabaseConnectionString } = await import('../scripts/sync-master-to-db.mjs')
   assert.throws(() => getProductionDatabaseConnectionString({ SWEETIE_PRODUCTION_DB_URL: 'https://example.invalid/db' }), /PostgreSQL connection URL/)
 })
+
+test('line contacts sync defaults to the shared source and parses explicit targets', async () => {
+  const { DEFAULT_LINE_CONTACTS_SPREADSHEET_ID, getLineContactsSpreadsheetId, parseLineContactsSyncArgs } = await import('../scripts/sync-line-contacts-to-db.mjs')
+  assert.equal(getLineContactsSpreadsheetId({}), DEFAULT_LINE_CONTACTS_SPREADSHEET_ID)
+  assert.equal(getLineContactsSpreadsheetId({ SWEETIE_LINE_CONTACTS_SPREADSHEET_ID: 'custom-source' }), 'custom-source')
+  assert.deepEqual(parseLineContactsSyncArgs(['--target', 'local', '--dry-run']), { target: 'local', dryRun: true })
+  assert.throws(() => parseLineContactsSyncArgs(['--target', 'preview']), /Target must be local or production/)
+})

@@ -14,7 +14,9 @@
     "replace:excel": "node --env-file=.env scripts/replace-excel.mjs",
     "sync:be": "node --env-file=.env scripts/sync-master-to-db.mjs --target production",
     "sync:be:local": "node --env-file=.env scripts/sync-master-to-db.mjs --target local",
-    "db:migrate:local": "netlify database migrations apply"
+    "db:migrate:local": "netlify database migrations apply",
+    "sync:line-contacts": "node --env-file=.env scripts/sync-line-contacts-to-db.mjs",
+    "sync:line-contacts:local": "node --env-file=.env scripts/sync-line-contacts-to-db.mjs --target local"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.8",

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeMasterWorkbook } from '../netlify/lib/master-transform.mjs'
+import { normalizeMasterWorkbook, parseLineContacts } from '../netlify/lib/master-transform.mjs'
 
 test('normalizes source tab rows and embedded item images into DB order records', () => {
   const image = 'data:image/webp;base64,c2FtcGxl'
@@ -25,6 +25,34 @@ test('normalizes source tab rows and embedded item images into DB order records'
   assert.equal(result.orders[0].grossSales, 800)
   assert.equal(result.orders[0].bankTotal, 100)
   assert.equal(result.rawTabs[0].rows[0].images[0], image)
+})
+
+test('imports existing LINE contacts from the source tab', () => {
+  const contacts = parseLineContacts([{
+    title: 'LINE Contacts',
+    headers: ['lineUserId', 'displayName', 'pictureUrl', 'updatedAt'],
+    rows: [
+      { rowNumber: 2, cells: ['U123', 'Mali', 'https://images.example/mali.jpg', '1760000000000'] },
+      { rowNumber: 3, cells: ['', 'Invalid row', '', ''] },
+    ],
+  }])
+  assert.deepEqual(contacts, [{
+    lineUserId: 'U123', displayName: 'Mali', pictureUrl: 'https://images.example/mali.jpg', updatedAt: 1760000000000,
+  }])
+})
+
+test('duplicate LINE contact rows keep the latest non-empty profile photo', () => {
+  const contacts = parseLineContacts([{
+    title: 'LINE Contacts',
+    headers: ['lineUserId', 'displayName', 'pictureUrl', 'updatedAt'],
+    rows: [
+      { rowNumber: 2, cells: ['U123', 'Mali', 'https://images.example/mali.jpg', '1760000000000'] },
+      { rowNumber: 3, cells: ['U123', 'Mali Updated', '', '1760000001000'] },
+    ],
+  }])
+  assert.deepEqual(contacts, [{
+    lineUserId: 'U123', displayName: 'Mali Updated', pictureUrl: 'https://images.example/mali.jpg', updatedAt: 1760000001000,
+  }])
 })
 
 test('keeps different source tabs mapped to their own stable app sheets', () => {

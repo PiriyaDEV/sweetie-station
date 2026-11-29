@@ -8,7 +8,16 @@
 - `app_sheets`: app-visible monthly sales and haul sheets.
 - `orders` and `order_lines`: normalized app order records; item names, amounts, statuses, costs, images, and attributes are stored separately.
 - `app_state`: shared settings, expenses, and custom app-sheet metadata.
-- `line_contacts` and `line_messages`: imported from the preserved demo tabs once, then LINE contacts are maintained in the database.
+- `line_contacts`: imported once with `npm run sync:line-contacts`; after that, application profile updates are stored in Netlify Database through LINE webhooks.
+
+- `line_messages`: imported from the preserved demo tab once.
+
+The contacts importer reads only the `LINE Contacts` tab once and writes only to the Netlify Database `line_contacts` table. It does not modify Google Sheets. The app’s `/api/line-contacts` reads from Netlify Database, and the LINE webhook saves refreshed profiles there.
+
+```bash
+npm run sync:line-contacts -- --dry-run
+npm run sync:line-contacts
+```
 
 The sync is idempotent for master-sourced rows. App-created orders and app overrides are not deleted by later master syncs.
 
