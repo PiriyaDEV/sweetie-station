@@ -1,5 +1,6 @@
 import { getStore } from '@netlify/blobs'
-import { jsonResponse, sameOriginRequest, sessionCookie, createSessionToken, getSessionSecret, hasValidSession } from '../lib/session.mjs'
+import { jsonResponse, sameOriginRequest, sessionCookie, createSessionToken, getSessionSecret } from '../lib/session.mjs'
+import { resolveAdminSession } from '../lib/admin-auth.mjs'
 import { readAppState, writeAppState } from '../lib/database.mjs'
 
 const LEGACY_SNAPSHOT_KEY = 'snapshot.json'
@@ -43,13 +44,12 @@ async function readOrMigrateSnapshot() {
 
 export default async function handler(request) {
   const sessionSecret = getSessionSecret()
-  const adminPassword = process.env.SWEETIE_ADMIN_PASSWORD || ''
-  const adminUsername = process.env.SWEETIE_ADMIN_USERNAME || 'admin'
-  if (!sessionSecret || !adminPassword) return jsonResponse(503, { error: 'Authentication is not configured.' })
+  if (!sessionSecret) return jsonResponse(503, { error: 'Authentication is not configured.' })
 
-  const session = hasValidSession(request)
-  if (!session || session.username !== adminUsername) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
-  const headers = { 'set-cookie': sessionCookie(request, createSessionToken(session.username, sessionSecret)) }
+  const user = await resolveAdminSession(request)
+  if (!user) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
+  const token = createSessionToken(user.email, sessionSecret, Date.now(), user.id === 'legacy' ? {} : { userId: user.id, role: user.role })
+  const headers = { 'set-cookie': sessionCookie(request, token) }
 
   if (request.method === 'GET') {
     try {

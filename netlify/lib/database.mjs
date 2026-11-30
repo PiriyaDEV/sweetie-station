@@ -57,6 +57,9 @@ function asOrder(row, lines) {
     isOverride: row.source_type === 'override',
     isLocal: row.source_type === 'app',
     updatedAt: numeric(row.updated_at),
+    orderCode: row.order_code || undefined,
+    shippingProvider: row.shipping_provider || undefined,
+    trackingNumber: row.tracking_number || undefined,
   }
 }
 
@@ -86,7 +89,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     `SELECT id, sheet_id, sheet_row, day, line_name, line_user_id, customer_name,
             payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
             gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent,
-            quantity, source_type, updated_at
+            quantity, source_type, updated_at, order_code, shipping_provider, tracking_number
        FROM orders WHERE sheet_id = $1
       ORDER BY sheet_row ASC, id ASC OFFSET $2 LIMIT $3`,
     [sheetId, offset, limit],
@@ -153,13 +156,13 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
     }
     const sourceType = existing?.source_type === 'master' || existing?.source_type === 'override' ? 'override' : 'app'
     const now = Date.now()
-    await client.query(
+    const savedOrder = await client.query(
       `INSERT INTO orders (
         id, sheet_id, source_tab_id, source_key, source_type, sheet_row, day, line_name, line_user_id,
         customer_name, payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
         gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent, quantity,
-        sync_run_id, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+        sync_run_id, created_at, updated_at, shipping_provider, tracking_number
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
       ON CONFLICT (id) DO UPDATE SET
         source_type=EXCLUDED.source_type, sheet_row=EXCLUDED.sheet_row, day=EXCLUDED.day,
         line_name=EXCLUDED.line_name, line_user_id=EXCLUDED.line_user_id, customer_name=EXCLUDED.customer_name,
@@ -168,7 +171,9 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         campaign_discount=EXCLUDED.campaign_discount, gross_sales=EXCLUDED.gross_sales,
         total_sales=EXCLUDED.total_sales, bank_total=EXCLUDED.bank_total, deposit_total=EXCLUDED.deposit_total,
         profit_amount=EXCLUDED.profit_amount, profit_percent=EXCLUDED.profit_percent,
-        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at`,
+        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at,
+        shipping_provider=EXCLUDED.shipping_provider, tracking_number=EXCLUDED.tracking_number
+      RETURNING order_code`,
       [
         orderId, sheetId, existing?.source_tab_id ?? sheet.source_tab_id ?? null, existing?.source_key ?? null,
         sourceType, firstRow, String(order.day ?? ''), String(order.lineName ?? ''), order.lineUserId ?? null,
@@ -178,8 +183,11 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         Number(order.bankTotal) || 0, Number(order.depositTotal) || 0, order.profitAmount ?? null,
         order.profitPercent ?? null, Number(order.quantity) || 0, existing?.sync_run_id ?? null,
         existing?.created_at ?? now, now,
+        String(order.shippingProvider ?? existing?.shipping_provider ?? '').trim().slice(0, 80),
+        String(order.trackingNumber ?? existing?.tracking_number ?? '').trim().toUpperCase().replace(/\s+/g, '').slice(0, 60),
       ],
     )
+    const orderCode = savedOrder.rows[0]?.order_code ?? existing?.order_code ?? null
     await client.query('DELETE FROM order_lines WHERE order_id = $1', [orderId])
     const rowNumbers = []
     for (let index = 0; index < order.lines.length; index += 1) {
@@ -202,7 +210,7 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
       )
     }
     await client.query('COMMIT')
-    return { orderId, rowNumbers }
+    return { orderId, rowNumbers, orderCode, before: existing ?? null }
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
     throw error

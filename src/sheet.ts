@@ -51,6 +51,9 @@ export type SheetOrder = {
   isLocal?: boolean
   isOverride?: boolean
   updatedAt?: number
+  orderCode?: string
+  shippingProvider?: string
+  trackingNumber?: string
 }
 
 export type MonthlyExpenseCategory = 'shipping' | 'packaging' | 'ads' | 'other'

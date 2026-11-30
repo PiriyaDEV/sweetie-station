@@ -1,4 +1,6 @@
-import { getSessionSecret, hasValidSession, jsonResponse, sessionCookie, createSessionToken, sameOriginRequest } from '../lib/session.mjs'
+import { getSessionSecret, jsonResponse, sessionCookie, createSessionToken, sameOriginRequest } from '../lib/session.mjs'
+import { resolveAdminSession } from '../lib/admin-auth.mjs'
+import { adminOrderAuditSnapshot, writeAudit } from '../lib/commerce.mjs'
 import { upsertOrder } from '../lib/database.mjs'
 
 const MAX_ORDER_BYTES = 5 * 1024 * 1024
@@ -9,12 +11,12 @@ function isRecord(value) {
 
 export default async function handler(request) {
   const secret = getSessionSecret()
-  const adminUsername = process.env.SWEETIE_ADMIN_USERNAME || 'admin'
   if (!secret) return jsonResponse(503, { error: 'Database access is not configured.' })
 
-  const session = hasValidSession(request)
-  if (!session || session.username !== adminUsername) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
-  const headers = { 'set-cookie': sessionCookie(request, createSessionToken(session.username, secret)) }
+  const user = await resolveAdminSession(request)
+  if (!user) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
+  const token = createSessionToken(user.email, secret, Date.now(), user.id === 'legacy' ? {} : { userId: user.id, role: user.role })
+  const headers = { 'set-cookie': sessionCookie(request, token) }
   if (request.method !== 'POST' && request.method !== 'PUT') return jsonResponse(405, { error: 'Method not allowed.' }, { ...headers, allow: 'POST, PUT' })
   if (!sameOriginRequest(request)) return jsonResponse(403, { error: 'Requests must come from this site.' }, headers)
 
@@ -34,7 +36,19 @@ export default async function handler(request) {
   }
 
   try {
-    const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
+    const { before, ...result } = await upsertOrder(body.gid, body.order, request.method === 'PUT')
+    try {
+      await writeAudit({
+        user,
+        action: before ? 'update' : 'create',
+        entityType: 'order',
+        entityId: result.orderId,
+        beforeData: adminOrderAuditSnapshot(before),
+        afterData: { ...adminOrderAuditSnapshot({ ...body.order, orderCode: result.orderCode }), sheetId: body.gid },
+      })
+    } catch {
+      // Audit tables may be missing before the migration; the order save itself already succeeded.
+    }
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Could not save the order to Netlify Database.'

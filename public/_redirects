@@ -4,4 +4,13 @@
 /api/orders /.netlify/functions/orders 200!
 /api/line-contacts /.netlify/functions/line-contacts 200!
 /api/line-webhook /.netlify/functions/line-webhook 200!
+/api/store /.netlify/functions/store 200!
+/api/catalog /.netlify/functions/catalog 200!
+/api/store-orders /.netlify/functions/store-orders 200!
+/api/order-slip /.netlify/functions/order-slip 200!
+/api/product-image /.netlify/functions/product-image 200!
+/api/admin-users /.netlify/functions/admin-users 200!
+/api/audit /.netlify/functions/audit 200!
+/api/social /.netlify/functions/social 200!
+/api/meta-webhook /.netlify/functions/meta-webhook 200!
 /* /index.html 200

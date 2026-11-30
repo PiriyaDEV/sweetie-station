@@ -17,8 +17,8 @@ export function sameOriginRequest(request) {
   }
 }
 
-export function createSessionToken(username, secret, now = Date.now()) {
-  const payload = Buffer.from(JSON.stringify({ username, exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS })).toString('base64url')
+export function createSessionToken(username, secret, now = Date.now(), claims = {}) {
+  const payload = Buffer.from(JSON.stringify({ username, ...claims, exp: Math.floor(now / 1000) + SESSION_TTL_SECONDS })).toString('base64url')
   const signature = createHmac('sha256', secret).update(payload).digest('base64url')
   return `${payload}.${signature}`
 }
@@ -37,7 +37,7 @@ export function readSessionToken(cookieHeader, secret, now = Date.now()) {
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
     if (typeof data.username !== 'string' || typeof data.exp !== 'number' || data.exp <= Math.floor(now / 1000)) return null
-    return { username: data.username, exp: data.exp }
+    return { username: data.username, userId: typeof data.userId === 'string' ? data.userId : undefined, role: typeof data.role === 'string' ? data.role : undefined, exp: data.exp }
   } catch {
     return null
   }

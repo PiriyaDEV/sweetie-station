@@ -20,7 +20,7 @@ test('synthetic admin login, session check, logout, and auth error flows', async
   try {
     const unauthenticated = await authHandler(new Request(endpoint))
     assert.equal(unauthenticated.status, 401)
-    assert.deepEqual(await unauthenticated.json(), { authenticated: false })
+    assert.deepEqual(await unauthenticated.json(), { authenticated: false, setupRequired: false })
 
     const invalidUsername = await post({ username: 'wrong-user', password: 'qa-password' })
     assert.equal(invalidUsername.status, 401)

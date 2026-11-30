@@ -86,7 +86,7 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const location = useLocation()
   const isHome = location.pathname === '/admin/home'
   const isAnalytics = location.pathname === '/admin/analytics'
-  const isSettings = location.pathname === '/admin/settings'
+  const isSettings = location.pathname === '/admin/settings' || ['/admin/store-orders', '/admin/catalog', '/admin/social', '/admin/connections', '/admin/team', '/admin/audit'].includes(location.pathname)
   const isImage = location.pathname === '/admin/image'
   const isOrders = location.pathname === '/admin/orders' || location.pathname.startsWith('/admin/sheets/')
   const items = [

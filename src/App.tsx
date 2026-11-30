@@ -33,6 +33,8 @@ import sweetieLogo from './assets/sweetie-logo.webp'
 import { LineAvatar, LineContactsProvider, LineNameField } from './lineContacts'
 import ImagePage from './ImagePage'
 import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge } from './ui/components'
+import { AdminAuditPage, AdminCatalogPage, AdminChangePasswordPage, AdminConnectionsPage, AdminSocialPage, AdminStoreOrdersPage, AdminTeamPage, OrderTrackingPage, StoreToolsSettingsGroup, StorefrontPage } from './commerce'
+import './commerce.css'
 import { Dropdown } from './ui/Dropdown'
 import { useDialogAccessibility } from './ui/hooks'
 import { orderMatchesStatus, paymentBadgeClass, paymentStatusLabel, shippingBadgeClass, shippingStatusLabel, statusFilterEmoji, statusFilterLabel, STATUS_FILTERS } from './ui/status'
@@ -84,6 +86,7 @@ type OrderDraft = {
   campaignDiscount: string
   paymentStatus: string
   shippingStatus: string
+  trackingNumber?: string
   lines: DraftLine[]
 }
 
@@ -414,6 +417,7 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
               <option value="th">ไทย</option>
             </Dropdown>
           </section>
+          <StoreToolsSettingsGroup />
           <section className="settings-group">
             <h2 className="display">{t('settings.data')}</h2>
             <p>{t('settings.backupHint')}</p>
@@ -910,6 +914,7 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
     campaignDiscount: order.campaignDiscount ? String(order.campaignDiscount) : '',
     paymentStatus: order.paymentStatus,
     shippingStatus: order.shippingStatus,
+    trackingNumber: order.trackingNumber ?? '',
     lines: order.lines.map((line) => ({
       itemName: line.itemName,
       quantity: String(line.quantity || 1),
@@ -1489,6 +1494,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
   const [editNotice, setEditNotice] = useState('')
   const [savingStatus, setSavingStatus] = useState(false)
   const [savingCampaign, setSavingCampaign] = useState(false)
+  const [trackingDraft, setTrackingDraft] = useState<string | null>(null)
   const order = sheetData?.orders.find((item) => item.id === orderId)
   const [campaignEnabled, setCampaignEnabled] = useState(() => order?.isCampaign ?? false)
   const [campaignDiscount, setCampaignDiscount] = useState(() => String(order?.campaignDiscount ?? ''))
@@ -1518,6 +1524,19 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
     setSavingStatus(true)
     try {
       await onSaveOrder(sheet.id, { ...draftFromOrder(order, exchangeRate, sheet), [key]: value }, order)
+      showEditNotice(t('orders.editSaved'))
+    } catch {
+      showEditNotice(t('createOrder.saveError'))
+    } finally {
+      setSavingStatus(false)
+    }
+  }
+  const saveTracking = async () => {
+    if (savingStatus || trackingDraft === null) return
+    setSavingStatus(true)
+    try {
+      await onSaveOrder(sheet.id, { ...draftFromOrder(order, exchangeRate, sheet), trackingNumber: trackingDraft.trim().toUpperCase(), shippingStatus: trackingDraft.trim() ? 'ส่งแล้ว' : order.shippingStatus }, order)
+      setTrackingDraft(null)
       showEditNotice(t('orders.editSaved'))
     } catch {
       showEditNotice(t('createOrder.saveError'))
@@ -1574,6 +1593,14 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
             <label>{t('createOrder.shippingStatus')}<Dropdown disabled={savingStatus} variant="status" className={`detail-status-select shipping-${shippingBadgeClass(order.shippingStatus)}`} value={order.shippingStatus} onChange={(event) => saveStatus('shippingStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้สั่ง">{t('detail.shippingNotOrdered')}</option><option value="สั่งแล้ว">{t('detail.shippingOrdered')}</option><option value="รอเข้าไทย">{t('detail.shippingInbound')}</option><option value="ส่งแล้ว">{t('detail.shippingSent')}</option></Dropdown></label>
           </div>
           <p className="detail-status-note">{savingStatus && <LoaderCircle size={13} className="animate-spin" />}{savingStatus ? t('details.saving') : t('details.statusHint')}</p>
+          <div className="detail-order-code">
+            <span>เลขออเดอร์สำหรับลูกค้า</span>
+            {order.orderCode ? <><strong>{order.orderCode}</strong><button type="button" className="shop-quiet" onClick={() => void navigator.clipboard?.writeText(`${order.orderCode} เช็กสถานะได้ที่ ${window.location.origin}/track?order=${order.orderCode}`)}>คัดลอกลิงก์ติดตาม</button></> : <small>จะได้เลขหลังบันทึกออเดอร์ลงฐานข้อมูล</small>}
+          </div>
+          <form className="detail-tracking" onSubmit={(event) => { event.preventDefault(); void saveTracking() }}>
+            <label>เลขพัสดุไปรษณีย์ไทย / EMS<input value={trackingDraft ?? order.trackingNumber ?? ''} placeholder="EF123456789TH" autoCapitalize="characters" onChange={(event) => setTrackingDraft(event.target.value)} /></label>
+            <button type="submit" className="cta cta-small" disabled={savingStatus || trackingDraft === null || trackingDraft.trim() === (order.trackingNumber ?? '')}>บันทึก</button>
+          </form>
           <button type="button" className="cta" onClick={() => setEditOpen(true)}><Pencil size={19} /> {t('orders.edit')}</button>
         </div>
 
@@ -1643,10 +1670,12 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
   )
 }
 
-function AdminLoginPage({ onLogin }: { onLogin: (username: string, password: string) => Promise<boolean> }) {
+function AdminLoginPage({ onLogin, onRegisterOwner, setupRequired }: { onLogin: (email: string, password: string) => Promise<boolean>; onRegisterOwner: (displayName: string, email: string, password: string) => Promise<void>; setupRequired: boolean }) {
   const { t } = useTranslation()
   const [username, setUsername] = useState('')
+  const [displayName, setDisplayName] = useState('')
   const [password, setPassword] = useState('')
+  const [registerMode, setRegisterMode] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -1656,6 +1685,7 @@ function AdminLoginPage({ onLogin }: { onLogin: (username: string, password: str
     setSubmitting(true)
     setError('')
     try {
+      if (registerMode) { await onRegisterOwner(displayName, username, password); return }
       if (await onLogin(username, password)) return
       setError(t('auth.invalid'))
     } catch {
@@ -1671,12 +1701,14 @@ function AdminLoginPage({ onLogin }: { onLogin: (username: string, password: str
       <div className="screen-surface login-surface">
         <div className="surface-scroll">
           <img className="login-logo" src={sweetieLogo} alt={t('splash.logoAlt')} />
-          <p className="login-intro">{t('auth.title')}</p>
+          <p className="login-intro">{registerMode ? 'สร้างบัญชีเจ้าของร้าน' : t('auth.title')}</p>
+          {setupRequired && <button type="button" className="shop-secondary setup-toggle" onClick={() => { setRegisterMode((mode) => !mode); setError('') }}>{registerMode ? 'มีบัญชีแล้ว? เข้าสู่ระบบ' : 'ลงทะเบียนเจ้าของร้านครั้งแรก'}</button>}
           <form className="login-form" onSubmit={submit}>
-            <label className="field">{t('auth.username')}<input autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} required /></label>
-            <label className="field">{t('auth.password')}<span className="login-password-field"><input autoComplete="current-password" type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="password-visibility-toggle" aria-label={t(showPassword ? 'auth.hidePassword' : 'auth.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button></span></label>
+            {registerMode && <label className="field">ชื่อเจ้าของร้าน<input autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} required /></label>}
+            <label className="field">{registerMode ? 'อีเมล' : t('auth.username')}<input autoComplete={registerMode ? 'email' : 'username'} type={registerMode ? 'email' : 'text'} value={username} onChange={(event) => setUsername(event.target.value)} required /></label>
+            <label className="field">{registerMode ? 'รหัสผ่าน (อย่างน้อย 12 ตัวอักษร)' : t('auth.password')}<span className="login-password-field"><input minLength={registerMode ? 12 : undefined} autoComplete={registerMode ? 'new-password' : 'current-password'} type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} required /><button type="button" className="password-visibility-toggle" aria-label={t(showPassword ? 'auth.hidePassword' : 'auth.showPassword')} aria-pressed={showPassword} onClick={() => setShowPassword((visible) => !visible)}>{showPassword ? <EyeOff size={19} /> : <Eye size={19} />}</button></span></label>
             {error && <p className="login-error" role="alert">{error}</p>}
-            <button type="submit" className="cta" disabled={submitting}>{submitting && <LoaderCircle size={18} className="animate-spin" />}{submitting ? t('auth.signingIn') : t('auth.signIn')}</button>
+            <button type="submit" className="cta" disabled={submitting}>{submitting && <LoaderCircle size={18} className="animate-spin" />}{submitting ? t('auth.signingIn') : registerMode ? 'สร้างบัญชีเจ้าของร้าน' : t('auth.signIn')}</button>
             <small className="login-note"><ShieldCheck size={14} />{t('auth.secureSession')}</small>
           </form>
         </div>
@@ -1901,6 +1933,8 @@ function App() {
   const location = useLocation()
   const [isAdminAuthenticated, setIsAdminAuthenticated] = useState(false)
   const [authChecking, setAuthChecking] = useState(true)
+  const [authSetupRequired, setAuthSetupRequired] = useState(false)
+  const [authUser, setAuthUser] = useState<{ id: string; email: string; displayName: string; role: string; mustChangePassword?: boolean } | null>(null)
   const [dataBySheet, setDataBySheet] = useState<Record<string, SheetDataState>>({})
   const [localOrdersBySheet, setLocalOrdersBySheet] = useState<Record<string, SheetOrder[]>>({})
   const [monthlyExpensesBySheet, setMonthlyExpensesBySheet] = useState<Record<string, MonthlyExpense[]>>({})
@@ -1968,8 +2002,13 @@ function App() {
     const restoreSession = async () => {
       try {
         const authResponse = await fetch('/api/auth', { credentials: 'include', cache: 'no-store' })
+        if (authResponse.status === 401) {
+          const signedOut = await authResponse.json().catch(() => ({})) as { setupRequired?: boolean }
+          if (!cancelled) setAuthSetupRequired(Boolean(signedOut.setupRequired))
+        }
         if (authResponse.ok) {
-          const session = await authResponse.json() as { authenticated?: boolean }
+          const session = await authResponse.json() as { authenticated?: boolean; setupRequired?: boolean; user?: { id: string; email: string; displayName: string; role: string; mustChangePassword?: boolean } }
+          if (!cancelled) { setAuthSetupRequired(Boolean(session.setupRequired)); setAuthUser(session.user ?? null) }
           if (session.authenticated) {
             const dataResponse = await fetch('/api/data', { credentials: 'include', cache: 'no-store' })
             if (dataResponse.status === 401) return
@@ -2438,29 +2477,45 @@ function App() {
     setRefreshKey((key) => key + 1)
   }, [allSheets, dataBySheet, location.pathname])
 
-  const login = async (username: string, password: string) => {
-    const response = await fetch('/api/auth', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    })
-    if (response.status === 401) return false
-    if (!response.ok) throw new Error('Secure authentication is unavailable.')
-
-    let snapshot: Record<string, unknown> | null = null
+  const establishSession = async (response: Response) => {
+    const session = await response.json() as { user?: { id: string; email: string; displayName: string; role: string; mustChangePassword?: boolean }; setupRequired?: boolean }
+    setAuthUser(session.user ?? null)
+    setAuthSetupRequired(Boolean(session.setupRequired))
     const dataResponse = await fetch('/api/data', { credentials: 'include', cache: 'no-store' })
     if (dataResponse.status === 401) throw new Error('Could not establish the sync session.')
     if (!dataResponse.ok) throw new Error('Could not load the shared data snapshot.')
     const data = await dataResponse.json() as { snapshot?: Record<string, unknown> | null }
-    snapshot = data.snapshot ?? null
-    applyServerSnapshot(snapshot)
+    applyServerSnapshot(data.snapshot ?? null)
     navigate('/admin/home', { replace: true })
+  }
+
+  const login = async (email: string, password: string) => {
+    const response = await fetch('/api/auth', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, username: email, password }) })
+    if (response.status === 401) return false
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}))
+      throw new Error(payload.error || 'Secure authentication is unavailable.')
+    }
+    await establishSession(response)
     return true
+  }
+
+  const registerOwner = async (displayName: string, email: string, password: string) => {
+    const response = await fetch('/api/auth', { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'register_owner', displayName, email, password }) })
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}))
+      throw new Error(payload.error || 'Could not create the owner account.')
+    }
+    await establishSession(response)
   }
 
   const logout = useCallback(async () => {
     try { await fetch('/api/auth', { method: 'DELETE', credentials: 'include' }) } catch { /* Local sign out still proceeds. */ }
+    try {
+      const signedOut = await fetch('/api/auth', { credentials: 'include', cache: 'no-store' }).then((response) => response.json()) as { setupRequired?: boolean }
+      setAuthSetupRequired(Boolean(signedOut.setupRequired))
+    } catch { /* Keep the previous setup flag. */ }
+    setAuthUser(null)
     setIsAdminAuthenticated(false)
     setLocalOrdersBySheet({})
     setMonthlyExpensesBySheet({})
@@ -2524,6 +2579,9 @@ function App() {
       customerName: draft.customerName.trim(),
       paymentStatus: draft.paymentStatus || (bankTotal >= totalSales && totalSales > 0 ? 'จ่ายเต็ม' : bankTotal > 0 ? 'มัดจำ' : 'ยังไม่ได้ชำระ'),
       shippingStatus: draft.shippingStatus,
+      trackingNumber: draft.trackingNumber ?? originalOrder?.trackingNumber,
+      shippingProvider: (draft.trackingNumber ?? originalOrder?.trackingNumber) ? (originalOrder?.shippingProvider || 'Thailand Post') : originalOrder?.shippingProvider,
+      orderCode: originalOrder?.orderCode,
       lines,
       totalSales,
       grossSales,
@@ -2548,7 +2606,7 @@ function App() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ gid: targetSheet.gid, order }),
     })
-    const result = await response.json().catch(() => ({})) as { error?: string; orderId?: string; rowNumbers?: number[] }
+    const result = await response.json().catch(() => ({})) as { error?: string; orderId?: string; rowNumbers?: number[]; orderCode?: string | null }
     if (response.status === 401) {
       throw new Error('Your secure session has expired.')
     }
@@ -2560,6 +2618,7 @@ function App() {
     const savedOrder: SheetOrder = {
       ...order,
       id: result.orderId || order.id,
+      orderCode: result.orderCode || order.orderCode,
       sheetRow: result.rowNumbers?.[0] ?? order.sheetRow,
       isLocal: false,
       isOverride: false,
@@ -2603,16 +2662,17 @@ function App() {
   const currentMonthSheet = getCurrentMonthSheet(mergedDataBySheet, allSheets)
   const knownLineNames = useMemo(() => [...new Set(Object.values(mergedDataBySheet).flatMap((state) => state.orders.map((order) => order.lineName.trim())).filter(Boolean))], [mergedDataBySheet])
 
+  if (!isAdminPath) {
+    return <Routes><Route path="/shop" element={<StorefrontPage />} /><Route path="/track" element={<OrderTrackingPage />} /><Route path="/" element={<Navigate to="/shop" replace />} /><Route path="*" element={<Navigate to="/shop" replace />} /></Routes>
+  }
   if (authChecking) {
     return <main className="app-stage splash-stage"><div className="app-shell"><SplashScreen /></div></main>
   }
-  if (!isAdminPath) {
-    return <main className="app-stage splash-stage"><div className="app-shell"><SplashScreen showLoading={false} /></div></main>
-  }
   if (!isAdminAuthenticated && location.pathname !== '/admin') return <Navigate to="/admin" replace />
   if (!isAdminAuthenticated) {
-    return <main className="app-stage"><div className="app-shell"><AdminLoginPage onLogin={login} /></div></main>
+    return <main className="app-stage"><div className="app-shell"><AdminLoginPage onLogin={login} onRegisterOwner={registerOwner} setupRequired={authSetupRequired} /></div></main>
   }
+  if (authUser?.mustChangePassword) return <AdminChangePasswordPage onComplete={() => setAuthUser((current) => current ? { ...current, mustChangePassword: false } : current)} />
   if (location.pathname === '/admin') return <Navigate to="/admin/home" replace />
   if (!bootReady || !initialDataReady) {
     return <main className="app-stage splash-stage"><div className="app-shell"><SplashScreen /></div></main>
@@ -2631,6 +2691,13 @@ function App() {
           <Route path="/admin/analytics" element={<AnalyticsPage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} analyticsDataLoading={analyticsDataLoading} onLoadAllSalesSheets={loadAllSalesSheets} />} />
           <Route path="/admin/image" element={<ImagePage />} />
           <Route path="/admin/settings" element={<SettingsPage onExportBackup={exportFullBackup} backupLoading={backupLoading} backupMessage={backupMessage} onExportDateRange={exportDateRange} rangeExportLoading={rangeExportLoading} rangeExportMessage={rangeExportMessage} onLogout={logout} />} />
+          <Route path="/admin/catalog" element={<AdminCatalogPage />} />
+          <Route path="/admin/store-orders" element={<AdminStoreOrdersPage />} />
+          <Route path="/admin/social" element={<AdminSocialPage />} />
+          <Route path="/admin/connections" element={<AdminConnectionsPage />} />
+          <Route path="/admin/team" element={<AdminTeamPage />} />
+          <Route path="/admin/audit" element={<AdminAuditPage />} />
+          <Route path="/admin/change-password" element={<AdminChangePasswordPage onComplete={() => setAuthUser((current) => current ? { ...current, mustChangePassword: false } : current)} />} />
           <Route path="*" element={<Navigate to="/admin/home" replace />} />
         </Routes>
         <BottomNavigation desktop />
