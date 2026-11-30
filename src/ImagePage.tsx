@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ClipboardPaste, Copy, ImagePlus, Pencil, Settings2, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, ClipboardPaste, Copy, Download, ImagePlus, Move, Settings2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { BottomNavigation, ScreenHeader } from './ui/components'
+import { ImageSettingsDialog } from './ui/ImageSettingsDialog'
 import sweetieLogo from './assets/sweetie-logo.webp'
 
 type TextAlignment = 'left' | 'center' | 'right'
@@ -14,12 +15,26 @@ type TextColorChoice = 'black' | 'pink'
 type CaptionPosition = { x: number; y: number } | null
 type ImageStyleSettings = { alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; textColor: TextColorChoice; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation }
 type CaptionDrag = { imageId: string; mode: 'move'; offsetX: number; offsetY: number } | { imageId: string; mode: 'resize'; startX: number; startWidth: number }
-type LocalImage = { id: string; file: File; url: string; caption?: string; captionType?: CaptionType; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
+/** `url` is a downscaled working copy of `file`; `width`/`height` are its pixel size. */
+type LocalImage = { id: string; file: File; url: string; width: number; height: number; caption?: string; captionType?: CaptionType; captionPosition?: CaptionPosition; captionWidth?: number } & Partial<ImageStyleSettings>
 type SavedImageSettings = { caption: string; captionType: CaptionType; alignment: TextAlignment; fontSizeChoice: FontSizeChoice; aspectMode: AspectMode; showLogo: boolean; showWatermark: boolean; watermarkOrientation: WatermarkOrientation; textColor: TextColorChoice }
+type RenderSpec = ImageStyleSettings & { caption: string; captionPosition: CaptionPosition; captionWidth: number }
+/** A finished render for one image. `url` is null when rendering failed. */
+type ComposedPreview = { key: string; url: string | null }
+type SettingsTarget = { kind: 'global' } | { kind: 'image'; imageId: string }
+
 const IMAGE_SETTINGS_KEY = 'sweetie-image-composer-settings-v3'
 const PREVIOUS_IMAGE_SETTINGS_KEYS = ['sweetie-image-composer-settings-v2', 'sweetie-image-composer-settings-v1'] as const
 const DEFAULT_IMAGE_SETTINGS: SavedImageSettings = { caption: '', captionType: 'custom', alignment: 'center', fontSizeChoice: 'small', aspectMode: 'original', showLogo: false, showWatermark: false, watermarkOrientation: 'diagonal', textColor: 'pink' }
 const DEFAULT_CAPTION_WIDTH = 0.92
+const MAX_OUTPUT_DIMENSION = 1800
+// Working copies keep the short side at the output size so square crops lose no detail,
+// while the long side is capped so panoramas stay small.
+const WORKING_MAX_SHORT_SIDE = MAX_OUTPUT_DIMENSION
+const WORKING_MAX_LONG_SIDE = 4096
+const RENDER_DEBOUNCE_MS = 300
+const STATUS_DURATION_MS = 2600
+const FONT_SCALE: Record<FontSizeChoice, number> = { small: 4, medium: 5.2, large: 6.6 }
 
 function readImageSettings(): SavedImageSettings {
   try {
@@ -44,8 +59,6 @@ function readImageSettings(): SavedImageSettings {
     return DEFAULT_IMAGE_SETTINGS
   }
 }
-const MAX_OUTPUT_DIMENSION = 1800
-const FONT_SCALE: Record<FontSizeChoice, number> = { small: 4, medium: 5.2, large: 6.6 }
 
 function getOutputDimensions(naturalWidth: number, naturalHeight: number, aspectMode: AspectMode) {
   if (aspectMode === 'square') {
@@ -59,15 +72,70 @@ function getOutputDimensions(naturalWidth: number, naturalHeight: number, aspect
   }
 }
 
-function isIOSHomeScreenApp() {
-  const ua = navigator.userAgent
-  const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  const isStandalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as Navigator & { standalone?: boolean }).standalone === true
-  return isIOS && isStandalone
+function isTouchDevice() {
+  return typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches
 }
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
+}
+
+/** Keeps only the first number in pasted or converted text ("390 บาท 2 ชิ้น" → "390"). */
+function extractPrice(text: string) {
+  return text.match(/\d[\d,]*/)?.[0].replace(/,/g, '') ?? ''
+}
+
+function formatPrice(digits: string) {
+  return digits.replace(/^0+(?=\d)/, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+function downloadName(fileName: string) {
+  return `${fileName.replace(/\.[^.]+$/, '') || 'image'}-sweetie.jpg`
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, type: string, quality: number) {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not export image')), type, quality)
+  })
+}
+
+/** Frees the canvas backing store right away; iOS Safari caps total canvas memory and reclaims it lazily. */
+function releaseCanvas(canvas: HTMLCanvasElement) {
+  canvas.width = 0
+  canvas.height = 0
+}
+
+/** Decodes the picked photo once and returns a smaller copy, so later renders never touch the full-size original. */
+async function prepareWorkingImage(file: File) {
+  const originalUrl = URL.createObjectURL(file)
+  try {
+    const source = new Image()
+    source.src = originalUrl
+    await source.decode()
+    const { naturalWidth, naturalHeight } = source
+    const scale = Math.min(1, WORKING_MAX_SHORT_SIDE / Math.min(naturalWidth, naturalHeight), WORKING_MAX_LONG_SIDE / Math.max(naturalWidth, naturalHeight))
+    if (scale === 1) return { url: originalUrl, width: naturalWidth, height: naturalHeight }
+
+    const width = Math.max(1, Math.round(naturalWidth * scale))
+    const height = Math.max(1, Math.round(naturalHeight * scale))
+    const canvas = document.createElement('canvas')
+    canvas.width = width
+    canvas.height = height
+    try {
+      const context = canvas.getContext('2d')
+      if (!context) throw new Error('Canvas is not available')
+      context.imageSmoothingQuality = 'high'
+      context.drawImage(source, 0, 0, width, height)
+      const blob = await canvasToBlob(canvas, 'image/jpeg', 0.95)
+      URL.revokeObjectURL(originalUrl)
+      return { url: URL.createObjectURL(blob), width, height }
+    } finally {
+      releaseCanvas(canvas)
+    }
+  } catch (error) {
+    URL.revokeObjectURL(originalUrl)
+    throw error
+  }
 }
 
 function drawRoundedRect(context: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number) {
@@ -121,7 +189,7 @@ function wrapText(context: CanvasRenderingContext2D, text: string, maxWidth: num
 function fitCaptionLines(context: CanvasRenderingContext2D, lines: string[], maxLines: number, maxWidth: number) {
   if (lines.length <= maxLines) return lines
   const visible = lines.slice(0, maxLines)
-  let last = visible[visible.length - 1] ?? ''
+  const last = visible[visible.length - 1] ?? ''
   const graphemes = typeof Intl.Segmenter === 'function'
     ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(last)].map(({ segment }) => segment)
     : Array.from(last)
@@ -130,118 +198,123 @@ function fitCaptionLines(context: CanvasRenderingContext2D, lines: string[], max
   return visible
 }
 
-async function createCaptionedImage(image: LocalImage, caption: string, alignment: TextAlignment, fontScale: number, aspectMode: AspectMode, textColor: TextColorChoice, showLogo: boolean, showWatermark: boolean, watermarkOrientation: WatermarkOrientation, captionPosition: CaptionPosition, captionWidth: number) {
+async function createCaptionedImage(imageUrl: string, spec: RenderSpec) {
+  const { caption, alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation, captionPosition, captionWidth } = spec
+  const fontScale = FONT_SCALE[fontSizeChoice]
   const source = new Image()
-  source.src = image.url
+  source.src = imageUrl
   await source.decode()
 
   const { width, height } = getOutputDimensions(source.naturalWidth, source.naturalHeight, aspectMode)
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('Canvas is not available')
-  if (aspectMode === 'square') {
-    const cropSide = Math.min(source.naturalWidth, source.naturalHeight)
-    const cropX = (source.naturalWidth - cropSide) / 2
-    const cropY = (source.naturalHeight - cropSide) / 2
-    context.drawImage(source, cropX, cropY, cropSide, cropSide, 0, 0, width, height)
-  } else {
-    context.drawImage(source, 0, 0, width, height)
-  }
-
-  const fontFamily = getComputedStyle(document.body).fontFamily || 'Arial, sans-serif'
-
-  if (showWatermark) {
-    const watermarkFont = Math.max(10, Math.round(width * 0.02))
-    const watermarkText = 'sweetie.station'
-    context.save()
-    context.font = `500 ${watermarkFont}px ${fontFamily}`
-    try {
-      if (document.fonts?.load) await document.fonts.load(context.font, watermarkText)
-    } catch {
-      // Use the browser's fallback font if the selected font is unavailable.
+  try {
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('Canvas is not available')
+    context.imageSmoothingQuality = 'high'
+    if (aspectMode === 'square') {
+      const cropSide = Math.min(source.naturalWidth, source.naturalHeight)
+      const cropX = (source.naturalWidth - cropSide) / 2
+      const cropY = (source.naturalHeight - cropSide) / 2
+      context.drawImage(source, cropX, cropY, cropSide, cropSide, 0, 0, width, height)
+    } else {
+      context.drawImage(source, 0, 0, width, height)
     }
-    context.translate(width / 2, height / 2)
-    if (watermarkOrientation === 'diagonal') context.rotate(-Math.PI / 4)
-    context.fillStyle = 'rgba(255, 255, 255, 0.76)'
-    context.strokeStyle = 'rgba(0, 0, 0, 0.44)'
-    context.lineWidth = Math.max(1, Math.round(watermarkFont * 0.08))
-    context.textAlign = 'center'
-    context.textBaseline = 'middle'
-    for (const x of [-width * 0.3, 0, width * 0.3]) {
-      context.strokeText(watermarkText, x, 0)
-      context.fillText(watermarkText, x, 0)
+
+    const fontFamily = getComputedStyle(document.body).fontFamily || 'Arial, sans-serif'
+
+    if (showWatermark) {
+      const watermarkFont = Math.max(10, Math.round(width * 0.02))
+      const watermarkText = 'sweetie.station'
+      context.save()
+      context.font = `500 ${watermarkFont}px ${fontFamily}`
+      try {
+        if (document.fonts?.load) await document.fonts.load(context.font, watermarkText)
+      } catch {
+        // Use the browser's fallback font if the selected font is unavailable.
+      }
+      context.translate(width / 2, height / 2)
+      if (watermarkOrientation === 'diagonal') context.rotate(-Math.PI / 4)
+      context.fillStyle = 'rgba(255, 255, 255, 0.76)'
+      context.strokeStyle = 'rgba(0, 0, 0, 0.44)'
+      context.lineWidth = Math.max(1, Math.round(watermarkFont * 0.08))
+      context.textAlign = 'center'
+      context.textBaseline = 'middle'
+      for (const x of [-width * 0.3, 0, width * 0.3]) {
+        context.strokeText(watermarkText, x, 0)
+        context.fillText(watermarkText, x, 0)
+      }
+      context.restore()
     }
-    context.restore()
-  }
 
-  if (caption.trim()) {
-    const fontSize = Math.max(1, Math.min(width * fontScale / 100, height * 0.12, 96))
-    const paddingX = Math.max(1, Math.round(fontSize * 0.32))
-    const paddingY = Math.max(1, Math.round(fontSize * 0.16))
-    const gap = Math.max(2, Math.round(fontSize * 0.04))
-    const marginX = Math.max(1, Math.round(width * 0.04))
-    const marginY = Math.max(1, Math.round(height * 0.04))
-    const textBoxWidth = Math.min(width - marginX * 2, width * captionWidth)
-    const maxTextWidth = Math.max(1, textBoxWidth - paddingX * 2)
-    const lineHeight = Math.max(1, Math.round(fontSize * 1.25))
-    context.font = `700 ${fontSize}px ${fontFamily}`
-    try {
-      if (document.fonts?.load) await document.fonts.load(context.font, caption)
-    } catch {
-      // Use the browser's fallback font if the selected font is unavailable.
+    if (caption.trim()) {
+      const fontSize = Math.max(1, Math.min(width * fontScale / 100, height * 0.12, 96))
+      const paddingX = Math.max(1, Math.round(fontSize * 0.32))
+      const paddingY = Math.max(1, Math.round(fontSize * 0.16))
+      const gap = Math.max(2, Math.round(fontSize * 0.04))
+      const marginX = Math.max(1, Math.round(width * 0.04))
+      const marginY = Math.max(1, Math.round(height * 0.04))
+      const textBoxWidth = Math.min(width - marginX * 2, width * captionWidth)
+      const maxTextWidth = Math.max(1, textBoxWidth - paddingX * 2)
+      const lineHeight = Math.max(1, Math.round(fontSize * 1.25))
+      context.font = `700 ${fontSize}px ${fontFamily}`
+      try {
+        if (document.fonts?.load) await document.fonts.load(context.font, caption)
+      } catch {
+        // Use the browser's fallback font if the selected font is unavailable.
+      }
+      context.textBaseline = 'middle'
+
+      const wrappedLines = caption.split('\n').flatMap((paragraph) => paragraph.trim() ? wrapText(context, paragraph, maxTextWidth) : [' '])
+      const boxHeight = lineHeight + paddingY * 2
+      const maxLines = Math.max(1, Math.floor((height * 0.44 + gap) / (boxHeight + gap)))
+      const lines = fitCaptionLines(context, wrappedLines, maxLines, maxTextWidth)
+      const lineWidths = lines.map((line) => Math.min(maxTextWidth, context.measureText(line).width) + paddingX * 2)
+      const blockWidth = textBoxWidth
+      const blockHeight = lines.length * boxHeight + Math.max(0, lines.length - 1) * gap
+      const desiredLeft = captionPosition ? captionPosition.x * width : (width - blockWidth) / 2
+      const desiredTop = captionPosition ? captionPosition.y * height : height - marginY - blockHeight
+      const blockLeft = clamp(desiredLeft, marginX, width - marginX - blockWidth)
+      const blockTop = clamp(desiredTop, marginY, height - marginY - blockHeight)
+
+      lines.forEach((line, index) => {
+        const boxWidth = lineWidths[index]
+        const x = alignment === 'left' ? blockLeft
+          : alignment === 'right' ? blockLeft + blockWidth - boxWidth
+            : blockLeft + (blockWidth - boxWidth) / 2
+        const y = blockTop + index * (boxHeight + gap)
+        context.fillStyle = '#ffffff'
+        drawRoundedRect(context, x, y, boxWidth, boxHeight, Math.max(4, Math.round(fontSize * 0.14)))
+        context.fill()
+        context.fillStyle = textColor === 'pink' ? '#dd5f86' : '#111111'
+        context.textAlign = alignment
+        const textX = alignment === 'left' ? x + paddingX : alignment === 'right' ? x + boxWidth - paddingX : x + boxWidth / 2
+        context.fillText(line, textX, y + boxHeight / 2, maxTextWidth)
+      })
     }
-    context.textBaseline = 'middle'
 
-    const wrappedLines = caption.split('\n').flatMap((paragraph) => paragraph.trim() ? wrapText(context, paragraph, maxTextWidth) : [' '])
-    const boxHeight = lineHeight + paddingY * 2
-    const maxLines = Math.max(1, Math.floor((height * 0.44 + gap) / (boxHeight + gap)))
-    const lines = fitCaptionLines(context, wrappedLines, maxLines, maxTextWidth)
-    const lineWidths = lines.map((line) => Math.min(maxTextWidth, context.measureText(line).width) + paddingX * 2)
-    const blockWidth = textBoxWidth
-    const blockHeight = lines.length * boxHeight + Math.max(0, lines.length - 1) * gap
-    const desiredLeft = captionPosition ? captionPosition.x * width : (width - blockWidth) / 2
-    const desiredTop = captionPosition ? captionPosition.y * height : height - marginY - blockHeight
-    const blockLeft = clamp(desiredLeft, marginX, width - marginX - blockWidth)
-    const blockTop = clamp(desiredTop, marginY, height - marginY - blockHeight)
+    if (showLogo) {
+      const logo = new Image()
+      logo.src = sweetieLogo
+      await logo.decode()
+      const logoWidth = Math.min(width * 0.09, 120)
+      const logoHeight = logoWidth * (logo.naturalHeight / logo.naturalWidth)
+      const inset = Math.max(8, Math.round(width * 0.045))
+      context.drawImage(logo, width - inset - logoWidth, inset, logoWidth, logoHeight)
+    }
 
-    lines.forEach((line, index) => {
-      const boxWidth = lineWidths[index]
-      const x = alignment === 'left' ? blockLeft
-        : alignment === 'right' ? blockLeft + blockWidth - boxWidth
-          : blockLeft + (blockWidth - boxWidth) / 2
-      const y = blockTop + index * (boxHeight + gap)
-      context.fillStyle = '#ffffff'
-      drawRoundedRect(context, x, y, boxWidth, boxHeight, Math.max(4, Math.round(fontSize * 0.14)))
-      context.fill()
-      context.fillStyle = textColor === 'pink' ? '#dd5f86' : '#111111'
-      context.textAlign = alignment
-      const textX = alignment === 'left' ? x + paddingX : alignment === 'right' ? x + boxWidth - paddingX : x + boxWidth / 2
-      context.fillText(line, textX, y + boxHeight / 2, maxTextWidth)
-    })
+    return await canvasToBlob(canvas, 'image/jpeg', 0.92)
+  } finally {
+    releaseCanvas(canvas)
   }
-
-  if (showLogo) {
-    const logo = new Image()
-    logo.src = sweetieLogo
-    await logo.decode()
-    const logoWidth = Math.min(width * 0.09, 120)
-    const logoHeight = logoWidth * (logo.naturalHeight / logo.naturalWidth)
-    const inset = Math.max(8, Math.round(width * 0.045))
-    context.drawImage(logo, width - inset - logoWidth, inset, logoWidth, logoHeight)
-  }
-
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not export image')), 'image/jpeg', 0.92)
-  })
 }
 
 export default function ImagePage() {
   const { t } = useTranslation()
-  const isIOSHomeScreen = isIOSHomeScreenApp()
+  const [isTouch] = useState(isTouchDevice)
   const [images, setImages] = useState<LocalImage[]>([])
-  const [imageDimensions, setImageDimensionsMap] = useState<Record<string, { width: number; height: number }>>({})
+  const [importing, setImporting] = useState(false)
   const [initialSettings] = useState<SavedImageSettings>(readImageSettings)
   const [caption, setCaption] = useState(initialSettings.caption)
   const [captionType, setCaptionType] = useState<CaptionType>(initialSettings.captionType)
@@ -256,28 +329,81 @@ export default function ImagePage() {
   const [showWatermark, setShowWatermark] = useState(initialSettings.showWatermark)
   const [watermarkOrientation, setWatermarkOrientation] = useState<WatermarkOrientation>(initialSettings.watermarkOrientation)
   const [editingPositionImageId, setEditingPositionImageId] = useState<string | null>(null)
+  const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null)
   const [textColor, setTextColor] = useState<TextColorChoice>(initialSettings.textColor)
-  const fontScale = FONT_SCALE[fontSizeChoice]
   const [status, setStatus] = useState('')
-  const [composedPreviewUrls, setComposedPreviewUrls] = useState<Record<string, string>>({})
-  const [composedPreviewKey, setComposedPreviewKey] = useState('')
-  const previewImageUrls = useRef(new Map<string, string>())
+  const statusTimer = useRef<number | null>(null)
+  const [composed, setComposed] = useState<Record<string, ComposedPreview>>({})
+  const composedRef = useRef<Record<string, ComposedPreview>>({})
+  const renderGeneration = useRef(0)
+  const renderChain = useRef<Promise<void>>(Promise.resolve())
+  const mounted = useRef(true)
   const previewFrames = useRef(new Map<string, HTMLDivElement>())
   const captionDrag = useRef<CaptionDrag | null>(null)
   const urls = useRef(new Set<string>())
-  const previewRenderKey = JSON.stringify([
-    captionMode, caption, captionType, alignment, fontScale, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation,
-    images.map(({ id, caption: imageCaption, captionType: imageCaptionType, captionPosition, captionWidth, alignment: imageAlignment, fontSizeChoice: imageFontSize, aspectMode: imageAspectMode, textColor: imageTextColor, showLogo: imageShowLogo, showWatermark: imageShowWatermark, watermarkOrientation: imageWatermarkOrientation }) => [id, imageCaption ?? '', imageCaptionType ?? 'custom', captionPosition, captionWidth, imageAlignment, imageFontSize, imageAspectMode, imageTextColor, imageShowLogo, imageShowWatermark, imageWatermarkOrientation]),
-  ])
-  const previewIsCurrent = composedPreviewKey === previewRenderKey
 
-  useEffect(() => () => {
-    urls.current.forEach((url) => URL.revokeObjectURL(url))
-    urls.current.clear()
-    previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
-    previewImageUrls.current.clear()
-    if (saveCooldownStartTimer.current !== null) window.clearTimeout(saveCooldownStartTimer.current)
-    if (saveCooldownEndTimer.current !== null) window.clearTimeout(saveCooldownEndTimer.current)
+  const getRenderSpec = (image: LocalImage): RenderSpec => {
+    const multiple = captionMode === 'multiple'
+    const captionValue = multiple ? image.caption ?? '' : caption
+    const type = multiple ? image.captionType ?? captionType : captionType
+    return {
+      caption: type === 'price' && captionValue.trim() ? t('image.priceCaptionFormat', { number: formatPrice(captionValue.trim()) }) : captionValue,
+      alignment: multiple ? image.alignment ?? alignment : alignment,
+      fontSizeChoice: multiple ? image.fontSizeChoice ?? fontSizeChoice : fontSizeChoice,
+      aspectMode: multiple ? image.aspectMode ?? aspectMode : aspectMode,
+      textColor: multiple ? image.textColor ?? textColor : textColor,
+      showLogo: multiple ? image.showLogo ?? showLogo : showLogo,
+      showWatermark: multiple ? image.showWatermark ?? showWatermark : showWatermark,
+      watermarkOrientation: multiple ? image.watermarkOrientation ?? watermarkOrientation : watermarkOrientation,
+      captionPosition: image.captionPosition ?? null,
+      captionWidth: image.captionWidth ?? DEFAULT_CAPTION_WIDTH,
+    }
+  }
+  const getRenderKey = (image: LocalImage, spec: RenderSpec) => JSON.stringify([image.url, spec])
+  const renderJobs = images.map((image) => {
+    const spec = getRenderSpec(image)
+    return { image, spec, key: getRenderKey(image, spec) }
+  })
+  const renderSignature = JSON.stringify(renderJobs.map(({ image, key }) => [image.id, key]))
+
+  const showStatus = (message: string) => {
+    if (statusTimer.current !== null) window.clearTimeout(statusTimer.current)
+    setStatus(message)
+    statusTimer.current = window.setTimeout(() => {
+      setStatus('')
+      statusTimer.current = null
+    }, STATUS_DURATION_MS)
+  }
+
+  const replaceComposed = (next: Record<string, ComposedPreview>) => {
+    composedRef.current = next
+    setComposed(next)
+  }
+
+  const forgetComposed = (ids?: string[]) => {
+    const next = { ...composedRef.current }
+    for (const id of ids ?? Object.keys(next)) {
+      const url = next[id]?.url
+      if (url) URL.revokeObjectURL(url)
+      delete next[id]
+    }
+    replaceComposed(next)
+  }
+
+  useEffect(() => {
+    mounted.current = true
+    const ownedUrls = urls.current
+    return () => {
+      mounted.current = false
+      renderGeneration.current += 1
+      ownedUrls.forEach((url) => URL.revokeObjectURL(url))
+      ownedUrls.clear()
+      Object.values(composedRef.current).forEach(({ url }) => { if (url) URL.revokeObjectURL(url) })
+      composedRef.current = {}
+      if (saveCooldownStartTimer.current !== null) window.clearTimeout(saveCooldownStartTimer.current)
+      if (saveCooldownEndTimer.current !== null) window.clearTimeout(saveCooldownEndTimer.current)
+      if (statusTimer.current !== null) window.clearTimeout(statusTimer.current)
+    }
   }, [])
 
   useEffect(() => {
@@ -301,81 +427,66 @@ export default function ImagePage() {
     }
   }, [caption, captionType, alignment, fontSizeChoice, aspectMode, showLogo, showWatermark, watermarkOrientation, textColor])
 
+  // Re-render only the images whose settings changed, one at a time, after typing settles.
+  // Any newer change bumps the generation, which stops the queue before its next image.
   useEffect(() => {
-    let cancelled = false
+    const generation = ++renderGeneration.current
+    if (editingPositionImageId) return
+    const jobs = renderJobs.filter(({ image, key }) => composedRef.current[image.id]?.key !== key)
+    if (jobs.length === 0) return
 
-    if (images.length === 0) {
-      previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
-      previewImageUrls.current.clear()
+    const timer = window.setTimeout(() => {
+      renderChain.current = renderChain.current.then(async () => {
+        for (const job of jobs) {
+          if (renderGeneration.current !== generation) return
+          let url: string | null = null
+          try {
+            url = URL.createObjectURL(await createCaptionedImage(job.image.url, job.spec))
+          } catch {
+            url = null
+          }
+          if (renderGeneration.current !== generation) {
+            if (url) URL.revokeObjectURL(url)
+            return
+          }
+          const previousUrl = composedRef.current[job.image.id]?.url
+          if (previousUrl) URL.revokeObjectURL(previousUrl)
+          replaceComposed({ ...composedRef.current, [job.image.id]: { key: job.key, url } })
+        }
+      })
+    }, RENDER_DEBOUNCE_MS)
+    return () => window.clearTimeout(timer)
+    // renderSignature captures every input of renderJobs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renderSignature, editingPositionImageId])
+
+  const addImages = async (files: File[]) => {
+    const imageFiles = files.filter((file) => file.type.startsWith('image/'))
+    if (!imageFiles.length) return
+    setImporting(true)
+    const additions: LocalImage[] = []
+    let failures = 0
+    for (const file of imageFiles) {
+      try {
+        const working = await prepareWorkingImage(file)
+        additions.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, ...working,
+          ...(captionMode === 'multiple' ? { caption: '', captionType, alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation } : {}),
+          captionPosition: null,
+          captionWidth: DEFAULT_CAPTION_WIDTH,
+        })
+      } catch {
+        failures += 1
+      }
+    }
+    if (!mounted.current) {
+      additions.forEach(({ url }) => URL.revokeObjectURL(url))
       return
     }
-    if (editingPositionImageId) return
-
-    void Promise.all(images.map(async (image) => {
-      try {
-        const imageCaptionValue = captionMode === 'multiple' ? image.caption ?? '' : caption
-        const imageCaptionType = captionMode === 'multiple' ? image.captionType ?? captionType : captionType
-        const imageCaption = imageCaptionType === 'price' && imageCaptionValue.trim()
-          ? t('image.priceCaptionFormat', { number: imageCaptionValue.trim() })
-          : imageCaptionValue
-        const imageAlignment = captionMode === 'multiple' ? image.alignment ?? alignment : alignment
-        const imageFontScale = FONT_SCALE[captionMode === 'multiple' ? image.fontSizeChoice ?? fontSizeChoice : fontSizeChoice]
-        const imageAspectMode = captionMode === 'multiple' ? image.aspectMode ?? aspectMode : aspectMode
-        const imageTextColor = captionMode === 'multiple' ? image.textColor ?? textColor : textColor
-        const imageShowLogo = captionMode === 'multiple' ? image.showLogo ?? showLogo : showLogo
-        const imageShowWatermark = captionMode === 'multiple' ? image.showWatermark ?? showWatermark : showWatermark
-        const imageWatermarkOrientation = captionMode === 'multiple' ? image.watermarkOrientation ?? watermarkOrientation : watermarkOrientation
-        const blob = await createCaptionedImage(image, imageCaption, imageAlignment, imageFontScale, imageAspectMode, imageTextColor, imageShowLogo, imageShowWatermark, imageWatermarkOrientation, image.captionPosition ?? null, image.captionWidth ?? DEFAULT_CAPTION_WIDTH)
-        return [image.id, URL.createObjectURL(blob)] as const
-      } catch {
-        return null
-      }
-    })).then((results) => {
-      if (cancelled) {
-        results.forEach((result) => { if (result) URL.revokeObjectURL(result[1]) })
-        return
-      }
-
-      previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
-      previewImageUrls.current.clear()
-      results.forEach((result) => { if (result) previewImageUrls.current.set(result[0], result[1]) })
-      setComposedPreviewUrls(Object.fromEntries(previewImageUrls.current))
-      setComposedPreviewKey(previewRenderKey)
-      if (results.some((result) => result === null)) setStatus(t('image.exportError'))
-    })
-
-    return () => { cancelled = true }
-  }, [images, caption, captionType, captionMode, alignment, fontScale, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation, editingPositionImageId, previewRenderKey, t])
-
-  const clearComposedPreviews = () => {
-    previewImageUrls.current.forEach((url) => URL.revokeObjectURL(url))
-    previewImageUrls.current.clear()
-    setComposedPreviewUrls({})
-    setComposedPreviewKey('')
-  }
-
-  const addImages = (files: FileList | null) => {
-    if (!files) return
-    const additions = Array.from(files).filter((file) => file.type.startsWith('image/')).map((file) => {
-      const url = URL.createObjectURL(file)
-      return {
-        id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, file, url,
-        ...(captionMode === 'multiple' ? { caption: '', captionType, alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation } : {}),
-        captionPosition: null,
-        captionWidth: DEFAULT_CAPTION_WIDTH,
-      }
-    })
-    if (!additions.length) return
-
-    urls.current.forEach((url) => URL.revokeObjectURL(url))
-    urls.current.clear()
-    clearComposedPreviews()
     additions.forEach(({ url }) => urls.current.add(url))
-    setImages(additions)
-    setImageDimensionsMap({})
-    setEditingPositionImageId(null)
-    captionDrag.current = null
-    setStatus('')
+    setImporting(false)
+    if (additions.length) setImages((current) => [...current, ...additions])
+    if (failures) showStatus(t('image.importError'))
   }
 
   const switchCaptionMode = (mode: CaptionMode) => {
@@ -408,9 +519,9 @@ export default function ImagePage() {
     try {
       if (!navigator.clipboard?.writeText) throw new Error('Clipboard write is unavailable')
       await navigator.clipboard.writeText(text)
-      setStatus(t('image.copiedToClipboard'))
+      showStatus(t('image.copiedToClipboard'))
     } catch {
-      setStatus(t('image.clipboardUnavailable'))
+      showStatus(t('image.clipboardUnavailable'))
     }
   }
 
@@ -418,11 +529,11 @@ export default function ImagePage() {
     try {
       if (!navigator.clipboard?.readText) throw new Error('Clipboard read is unavailable')
       const text = await navigator.clipboard.readText()
-      if (text === '') return
-      apply(currentType === 'price' ? text.replace(/\D/g, '') : text)
-      setStatus('')
+      const value = currentType === 'price' ? extractPrice(text) : text
+      if (value === '') return
+      apply(value)
     } catch {
-      setStatus(t('image.clipboardUnavailable'))
+      showStatus(t('image.clipboardUnavailable'))
     }
   }
 
@@ -442,40 +553,36 @@ export default function ImagePage() {
 
   const changeNormalCaptionType = (type: CaptionType) => {
     setCaptionType(type)
-    if (type === 'price') setCaption((current) => current.replace(/\D/g, ''))
+    if (type === 'price') setCaption((current) => extractPrice(current))
   }
 
   const changeImageCaptionType = (id: string, text: string, type: CaptionType) => {
-    setImageCaption(id, type === 'price' ? text.replace(/\D/g, '') : text, type)
+    setImageCaption(id, type === 'price' ? extractPrice(text) : text, type)
   }
 
-  const renderCaptionTypePicker = (value: CaptionType, onChange: (type: CaptionType) => void) => (
-    <label className="image-tool-caption-type">
-      <span>{t('image.captionType')}</span>
-      <select className="select select-bordered" value={value} onChange={(event) => onChange(event.target.value as CaptionType)}>
-        <option value="custom">{t('image.captionCustom')}</option>
-        <option value="price">{t('image.captionPrice')}</option>
-      </select>
-    </label>
+  const renderCaptionTypePicker = (value: CaptionType, onChange: (type: CaptionType) => void, name: string) => (
+    <fieldset className="image-tool-caption-type">
+      <legend>{t('image.captionType')}</legend>
+      <div className="image-tool-radio-options">
+        {(['custom', 'price'] as const).map((type) => (
+          <label className="image-tool-radio-option" key={type}>
+            <input type="radio" name={name} value={type} checked={value === type} onChange={() => onChange(type)} />
+            <span>{t(`image.caption${type[0].toUpperCase()}${type.slice(1)}`)}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 
+  /** Removes the photos only; the caption is kept so it can be reused on the next batch. */
   const clearImages = () => {
     urls.current.forEach((url) => URL.revokeObjectURL(url))
     urls.current.clear()
-    clearComposedPreviews()
+    forgetComposed()
     setImages([])
-    setImageDimensionsMap({})
-    setCaption('')
-    setCaptionType('custom')
     setEditingPositionImageId(null)
+    setSettingsTarget(null)
     captionDrag.current = null
-    setStatus('')
-  }
-
-  const setImageDimensions = (id: string, width: number, height: number) => {
-    setImageDimensionsMap((current) => current[id]?.width === width && current[id]?.height === height
-      ? current
-      : { ...current, [id]: { width, height } })
   }
 
   const beginCaptionDrag = (event: ReactPointerEvent<HTMLDivElement>, imageId: string) => {
@@ -531,8 +638,10 @@ export default function ImagePage() {
       URL.revokeObjectURL(image.url)
       urls.current.delete(image.url)
     }
+    forgetComposed([id])
     setImages((current) => current.filter((entry) => entry.id !== id))
-    setImageDimensionsMap((current) => { const next = { ...current }; delete next[id]; return next })
+    if (editingPositionImageId === id) setEditingPositionImageId(null)
+    if (settingsTarget?.kind === 'image' && settingsTarget.imageId === id) setSettingsTarget(null)
   }
 
   const alignments: { value: TextAlignment; label: string; Icon: typeof AlignLeft }[] = [
@@ -540,6 +649,95 @@ export default function ImagePage() {
     { value: 'center', label: t('image.alignCenter'), Icon: AlignCenter },
     { value: 'right', label: t('image.alignRight'), Icon: AlignRight },
   ]
+
+  const settingsImage = settingsTarget?.kind === 'image' ? images.find((image) => image.id === settingsTarget.imageId) : undefined
+  const activeSettings: ImageStyleSettings = settingsImage ? {
+    alignment: settingsImage.alignment ?? alignment,
+    fontSizeChoice: settingsImage.fontSizeChoice ?? fontSizeChoice,
+    aspectMode: settingsImage.aspectMode ?? aspectMode,
+    textColor: settingsImage.textColor ?? textColor,
+    showLogo: settingsImage.showLogo ?? showLogo,
+    showWatermark: settingsImage.showWatermark ?? showWatermark,
+    watermarkOrientation: settingsImage.watermarkOrientation ?? watermarkOrientation,
+  } : { alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation }
+  /** Image target: that image only. Global target: the defaults, and in multiple mode every image too. */
+  const updateActiveSettings = (patch: Partial<ImageStyleSettings>) => {
+    if (settingsTarget?.kind === 'image') {
+      setImageStyle(settingsTarget.imageId, patch)
+      return
+    }
+    if (patch.alignment !== undefined) setAlignment(patch.alignment)
+    if (patch.fontSizeChoice !== undefined) setFontSizeChoice(patch.fontSizeChoice)
+    if (patch.aspectMode !== undefined) setAspectMode(patch.aspectMode)
+    if (patch.textColor !== undefined) setTextColor(patch.textColor)
+    if (patch.showLogo !== undefined) setShowLogo(patch.showLogo)
+    if (patch.showWatermark !== undefined) setShowWatermark(patch.showWatermark)
+    if (patch.watermarkOrientation !== undefined) setWatermarkOrientation(patch.watermarkOrientation)
+    if (captionMode === 'multiple') setImages((current) => current.map((image) => ({ ...image, ...patch })))
+  }
+  const settingsTitle = settingsTarget?.kind === 'image'
+    ? t('image.settingsForImage', { number: images.findIndex((image) => image.id === settingsTarget.imageId) + 1 })
+    : captionMode === 'multiple' ? t('image.settingsAll') : t('image.settings')
+  const renderSettingsContent = () => (
+    <>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.alignment')}</legend>
+        <div className="image-tool-alignment-options">
+          {alignments.map(({ value, label, Icon }) => (
+            <button key={value} type="button" className={`image-tool-align-button${activeSettings.alignment === value ? ' active' : ''}`} aria-pressed={activeSettings.alignment === value} onClick={() => updateActiveSettings({ alignment: value })}>
+              <Icon size={18} />{label}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment image-tool-font-size">
+        <legend>{t('image.fontSize')}</legend>
+        <div className="image-tool-alignment-options">
+          {(['small', 'medium', 'large'] as const).map((size) => (
+            <button key={size} type="button" className={`image-tool-align-button${activeSettings.fontSizeChoice === size ? ' active' : ''}`} aria-pressed={activeSettings.fontSizeChoice === size} onClick={() => updateActiveSettings({ fontSizeChoice: size })}>
+              <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.format')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['original', 'square'] as const).map((format) => (
+            <button key={format} type="button" className={`image-tool-align-button${activeSettings.aspectMode === format ? ' active' : ''}`} aria-pressed={activeSettings.aspectMode === format} onClick={() => updateActiveSettings({ aspectMode: format })}>{t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}</button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.textColor')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['black', 'pink'] as const).map((color) => (
+            <button key={color} type="button" className={`image-tool-align-button${activeSettings.textColor === color ? ' active' : ''}`} aria-pressed={activeSettings.textColor === color} onClick={() => updateActiveSettings({ textColor: color })}>
+              <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <label className="image-tool-checkbox">
+        <input className="checkbox checkbox-primary" type="checkbox" checked={activeSettings.showLogo} onChange={(event) => updateActiveSettings({ showLogo: event.target.checked })} />
+        <span>{t('image.showLogo')}</span>
+      </label>
+      <label className="image-tool-checkbox">
+        <input className="checkbox checkbox-primary" type="checkbox" checked={activeSettings.showWatermark} onChange={(event) => updateActiveSettings({ showWatermark: event.target.checked })} />
+        <span>{t('image.showWatermark')}</span>
+      </label>
+      {activeSettings.showWatermark && <fieldset className="image-tool-alignment">
+        <legend>{t('image.watermarkOrientation')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['straight', 'diagonal'] as const).map((orientation) => (
+            <button key={orientation} type="button" className={`image-tool-align-button${activeSettings.watermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={activeSettings.watermarkOrientation === orientation} onClick={() => updateActiveSettings({ watermarkOrientation: orientation })}>
+              {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>}
+    </>
+  )
 
   return (
     <section className="app-screen image-tool-screen" aria-label={t('image.title')}>
@@ -554,159 +752,81 @@ export default function ImagePage() {
 
             <div className="image-tool-composer-panel">
               <fieldset className="image-tool-alignment image-tool-mode-picker">
-              <legend>{t('image.mode')}</legend>
-              <div className="image-tool-alignment-options image-tool-format-options">
-                {(['normal', 'multiple'] as const).map((mode) => (
-                  <button key={mode} type="button" className={`image-tool-align-button${captionMode === mode ? ' active' : ''}`} aria-pressed={captionMode === mode} onClick={() => switchCaptionMode(mode)}>
-                    {t(`image.mode${mode[0].toUpperCase()}${mode.slice(1)}`)}
+                <legend>{t('image.mode')}</legend>
+                <div className="image-tool-radio-options">
+                  {(['normal', 'multiple'] as const).map((mode) => (
+                    <label key={mode} className="image-tool-radio-option">
+                      <input type="radio" name="image-caption-mode" value={mode} checked={captionMode === mode} onChange={() => switchCaptionMode(mode)} />
+                      <span>{t(`image.mode${mode[0].toUpperCase()}${mode.slice(1)}`)}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+
+              {captionMode === 'normal' ? <div className="image-tool-normal-caption">
+                {renderCaptionTypePicker(captionType, changeNormalCaptionType, 'image-caption-type-normal')}
+                <label className="field image-tool-text-field">
+                  <span>{t('image.textLabel')}</span>
+                  {captionType === 'price' ? (
+                    <input className="input input-bordered" type="text" inputMode="numeric" pattern="[0-9]*" value={caption} onChange={(event) => setCaption(event.target.value.replace(/\D/g, ''))} placeholder={t('image.pricePlaceholder')} />
+                  ) : <textarea className="textarea textarea-bordered" rows={3} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder={t('image.textPlaceholder')} />}
+                </label>
+                <div className="image-tool-caption-actions">
+                  <button type="button" className="image-tool-caption-action" onClick={() => void copyImageCaption(caption)}>
+                    <Copy size={16} />{t('image.copyText')}
                   </button>
-                ))}
-              </div>
-            </fieldset>
+                  <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(captionType, setCaption)}>
+                    <ClipboardPaste size={16} />{t('image.pasteText')}
+                  </button>
+                </div>
+              </div> : <p className="image-tool-multiple-hint">{t('image.multipleModeHint')}</p>}
 
-            {captionMode === 'normal' ? <div className="image-tool-normal-caption">
-              {renderCaptionTypePicker(captionType, changeNormalCaptionType)}
-              <label className="field image-tool-text-field">
-                <span>{t('image.textLabel')}</span>
-                {captionType === 'price' ? (
-                  <input className="input input-bordered" type="text" inputMode="numeric" pattern="[0-9]*" value={caption} onChange={(event) => setCaption(event.target.value.replace(/\D/g, ''))} placeholder={t('image.pricePlaceholder')} />
-                ) : <textarea className="textarea textarea-bordered" rows={3} value={caption} onChange={(event) => setCaption(event.target.value)} placeholder={t('image.textPlaceholder')} />}
-              </label>
-              <div className="image-tool-caption-actions">
-                <button type="button" className="image-tool-caption-action" onClick={() => void copyImageCaption(caption)}>
-                  <Copy size={16} />{t('image.copyText')}
-                </button>
-                <button type="button" className="image-tool-caption-action" onClick={() => void pasteCaption(captionType, setCaption)}>
-                  <ClipboardPaste size={16} />{t('image.pasteText')}
-                </button>
-                <button type="button" className="image-tool-caption-action image-tool-reset-action" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}>
-                  <Trash2 size={16} />{t('image.clearImages')}
-                </button>
-              </div>
-            </div> : <p className="image-tool-multiple-hint">{t('image.multipleModeHint')}</p>}
-
-            <div className="image-tool-upload-actions">
-              <label className="image-tool-upload">
-                <input type="file" accept="image/*" multiple onChange={(event) => { addImages(event.currentTarget.files); event.currentTarget.value = '' }} />
-                <ImagePlus size={21} />
-                <span><strong>{t('image.upload')}</strong><small>{t('image.uploadHint')}</small></span>
-              </label>
-              {captionMode === 'multiple' && <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}><Trash2 size={17} />{t('image.clearImages')}</button>}
-            </div>
-
-            {captionMode === 'normal' && <details className="image-tool-settings">
-              <summary>
-                <span><Settings2 size={18} />{t('image.settings')}</span>
-                <ChevronDown size={18} className="image-tool-settings-chevron" />
-              </summary>
-              <div className="image-tool-settings-content">
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.alignment')}</legend>
-                  <div className="image-tool-alignment-options">
-                    {alignments.map(({ value, label, Icon }) => (
-                      <button key={value} type="button" className={`image-tool-align-button${alignment === value ? ' active' : ''}`} aria-pressed={alignment === value} onClick={() => setAlignment(value)}>
-                        <Icon size={18} />{label}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="image-tool-alignment image-tool-font-size">
-                  <legend>{t('image.fontSize')}</legend>
-                  <div className="image-tool-alignment-options">
-                    {(['small', 'medium', 'large'] as const).map((size) => (
-                      <button key={size} type="button" className={`image-tool-align-button${fontSizeChoice === size ? ' active' : ''}`} aria-pressed={fontSizeChoice === size} onClick={() => setFontSizeChoice(size)}>
-                        <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.format')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['original', 'square'] as const).map((format) => (
-                      <button key={format} type="button" className={`image-tool-align-button${aspectMode === format ? ' active' : ''}`} aria-pressed={aspectMode === format} onClick={() => setAspectMode(format)}>
-                        {t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.textColor')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['black', 'pink'] as const).map((color) => (
-                      <button key={color} type="button" className={`image-tool-align-button${textColor === color ? ' active' : ''}`} aria-pressed={textColor === color} onClick={() => setTextColor(color)}>
-                        <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <label className="image-tool-checkbox">
-                  <input className="checkbox checkbox-primary" type="checkbox" checked={showLogo} onChange={(event) => setShowLogo(event.target.checked)} />
-                  <span>{t('image.showLogo')}</span>
+              <div className="image-tool-upload-actions">
+                <label className={`image-tool-upload${importing ? ' busy' : ''}`} aria-busy={importing}>
+                  <input type="file" accept="image/*" multiple disabled={importing} onChange={(event) => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; void addImages(files) }} />
+                  <ImagePlus size={21} />
+                  <span><strong>{t('image.upload')}</strong><small>{importing ? t('image.importing') : t('image.uploadHint')}</small></span>
                 </label>
-                <label className="image-tool-checkbox">
-                  <input className="checkbox checkbox-primary" type="checkbox" checked={showWatermark} onChange={(event) => setShowWatermark(event.target.checked)} />
-                  <span>{t('image.showWatermark')}</span>
-                </label>
-                {showWatermark && <fieldset className="image-tool-alignment">
-                  <legend>{t('image.watermarkOrientation')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['straight', 'diagonal'] as const).map((orientation) => (
-                      <button key={orientation} type="button" className={`image-tool-align-button${watermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={watermarkOrientation === orientation} onClick={() => setWatermarkOrientation(orientation)}>
-                        {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>}
+                <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 || importing}><Trash2 size={17} />{t('image.clearImages')}</button>
               </div>
-            </details>}
 
-
-              {status && <p className="image-tool-status" role="status">{status}</p>}
+              <button type="button" className="image-tool-settings-trigger" onClick={() => setSettingsTarget({ kind: 'global' })}>
+                <Settings2 size={18} /><span>{captionMode === 'multiple' ? t('image.settingsAll') : t('image.settings')}</span>
+              </button>
             </div>
             {images.length > 0 && (
               <section className="image-tool-previews" aria-label={t('image.previews')}>
-                {images.map((image, index) => {
-                  const imageAlignment = captionMode === 'multiple' ? image.alignment ?? alignment : alignment
-                  const imageFontSizeChoice = captionMode === 'multiple' ? image.fontSizeChoice ?? fontSizeChoice : fontSizeChoice
-                  const imageFontScale = FONT_SCALE[imageFontSizeChoice]
-                  const imageAspectMode = captionMode === 'multiple' ? image.aspectMode ?? aspectMode : aspectMode
-                  const imageTextColor = captionMode === 'multiple' ? image.textColor ?? textColor : textColor
-                  const imageShowLogo = captionMode === 'multiple' ? image.showLogo ?? showLogo : showLogo
-                  const imageShowWatermark = captionMode === 'multiple' ? image.showWatermark ?? showWatermark : showWatermark
-                  const imageWatermarkOrientation = captionMode === 'multiple' ? image.watermarkOrientation ?? watermarkOrientation : watermarkOrientation
-                  const output = getOutputDimensions(imageDimensions[image.id]?.width ?? 1, imageDimensions[image.id]?.height ?? 1, imageAspectMode)
+                {renderJobs.map(({ image, spec, key }, index) => {
+                  const output = getOutputDimensions(image.width, image.height, spec.aspectMode)
                   const ratio = output.width / output.height
-                  const previewFontScale = Math.min(imageFontScale, 12 * ratio, 9600 / output.width)
+                  const previewFontScale = Math.min(FONT_SCALE[spec.fontSizeChoice], 12 * ratio, 9600 / output.width)
                   const previewWidth = Math.min(output.width, 560 * ratio, 1800)
                   const isEditingPosition = editingPositionImageId === image.id
-                  const imageCaptionWidth = image.captionWidth ?? DEFAULT_CAPTION_WIDTH
+                  const imageCaptionWidth = spec.captionWidth
                   const imageCaptionValue = captionMode === 'multiple' ? image.caption ?? '' : caption
                   const imageCaptionType = captionMode === 'multiple' ? image.captionType ?? captionType : captionType
-                  const imageCaption = imageCaptionType === 'price' && imageCaptionValue.trim()
-                    ? t('image.priceCaptionFormat', { number: imageCaptionValue.trim() })
-                    : imageCaptionValue
-                  const imageCaptionPosition = image.captionPosition ?? null
-                  const composedPreviewUrl = previewIsCurrent ? composedPreviewUrls[image.id] : undefined
+                  const imageCaption = spec.caption
+                  const imageCaptionPosition = spec.captionPosition
+                  const entry = composed[image.id]
+                  const isCurrent = entry?.key === key
+                  const composedUrl = isCurrent ? entry.url ?? undefined : undefined
+                  const renderFailed = isCurrent && entry.url === null
+                  const isPending = !isCurrent && !isEditingPosition
                   return (
                     <article className="image-tool-card" key={image.id}>
                       <div
-                        className={`image-tool-preview${imageAspectMode === 'square' ? ' square' : ''}`}
+                        className={`image-tool-preview${spec.aspectMode === 'square' ? ' square' : ''}`}
                         ref={(node) => { if (node) previewFrames.current.set(image.id, node); else previewFrames.current.delete(image.id) }}
                         style={{ width: `min(100%, ${previewWidth}px)`, aspectRatio: `${output.width} / ${output.height}` }}
                       >
-                        {composedPreviewUrl && !isEditingPosition ? (
-                          <img className="image-tool-composed-preview" src={composedPreviewUrl} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={startSaveCooldown} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
+                        {composedUrl && !isEditingPosition ? (
+                          <img className="image-tool-composed-preview" src={composedUrl} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={startSaveCooldown} />
                         ) : <>
-                          <img className={`image-tool-preview-source${isIOSHomeScreen ? ' no-long-press' : ''}`} src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => { if (isIOSHomeScreen || isEditingPosition || !composedPreviewUrl) event.preventDefault() }} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
-                          {imageShowLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} style={{ width: `${Math.min(9, 120 / output.width * 100)}%`, top: `${4.5 * ratio}%` }} />}
-                          {imageShowWatermark && <div className={`image-tool-watermark-pattern ${imageWatermarkOrientation}`} aria-hidden="true">{[20, 50, 80].map((left) => <span key={left} style={{ left: `${left}%`, top: '50%', fontSize: `${Math.min(2, 3600 / output.width)}cqw` }}>sweetie.station</span>)}</div>}
+                          <img className="image-tool-preview-source no-long-press" src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => event.preventDefault()} />
+                          {spec.showLogo && <img className="image-tool-preview-logo" src={sweetieLogo} alt={t('image.logoAlt')} style={{ width: `${Math.min(9, 120 / output.width * 100)}%`, top: `${4.5 * ratio}%` }} />}
+                          {spec.showWatermark && <div className={`image-tool-watermark-pattern ${spec.watermarkOrientation}`} aria-hidden="true">{[20, 50, 80].map((left) => <span key={left} style={{ left: `${left}%`, top: '50%', fontSize: `${Math.min(2, 3600 / output.width)}cqw` }}>sweetie.station</span>)}</div>}
                           {imageCaption.trim() && <div
-                            className={`image-tool-caption-preview align-${imageAlignment}${isEditingPosition ? ' editing' : ''}`}
+                            className={`image-tool-caption-preview align-${spec.alignment}${isEditingPosition ? ' editing' : ''}`}
                             style={{
                               left: imageCaptionPosition ? `${imageCaptionPosition.x * 100}%` : '50%',
                               top: imageCaptionPosition ? `${imageCaptionPosition.y * 100}%` : '96%',
@@ -721,7 +841,7 @@ export default function ImagePage() {
                             onPointerUp={(event) => endCaptionDrag(event, image.id)}
                             onPointerCancel={(event) => endCaptionDrag(event, image.id)}
                           >
-                            <span className={imageTextColor}>{imageCaption}</span>
+                            <span className={spec.textColor}>{imageCaption}</span>
                             {isEditingPosition && <button
                               type="button"
                               className="image-tool-resize-handle"
@@ -731,17 +851,20 @@ export default function ImagePage() {
                             ><span aria-hidden="true" /></button>}
                           </div>}
                         </>}
-                        {!previewIsCurrent && !isEditingPosition && <div className="image-tool-preview-pending" role="status" aria-live="polite" onContextMenu={(event) => event.preventDefault()}>{t('image.preparingPreview')}</div>}
+                        {isPending && <div className="image-tool-preview-pending" role="status" aria-live="polite">{t('image.preparingPreview')}</div>}
+                        {renderFailed && !isEditingPosition && <div className="image-tool-preview-error" role="alert">{t('image.renderError')}</div>}
                       </div>
-                      {composedPreviewUrl && !isEditingPosition && <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>}
+                      {composedUrl && !isEditingPosition && (isTouch
+                        ? <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>
+                        : <a className="image-tool-download" href={composedUrl} download={downloadName(image.file.name)}><Download size={16} />{t('image.downloadImage')}</a>)}
                       {isEditingPosition && <p className="image-tool-drag-hint">{t('image.dragHint')}</p>}
                       <div className="image-tool-card-footer">
                         <span className="image-tool-file-name" title={image.file.name}>{image.file.name}</span>
                         <button type="button" className="image-tool-card-action image-tool-delete" onClick={() => removeImage(image.id)} aria-label={t('image.remove', { name: image.file.name })}><Trash2 size={17} /></button>
-                        <button type="button" className={`image-tool-card-action image-tool-edit-position${isEditingPosition ? ' active' : ''}`} onClick={() => setEditingPositionImageId((current) => current === image.id ? null : image.id)} aria-pressed={isEditingPosition} aria-label={t(isEditingPosition ? 'image.finishPosition' : 'image.editPosition')} disabled={!imageCaption.trim()}><Pencil size={17} /></button>
+                        {imageCaption.trim() && <button type="button" className={`image-tool-card-action image-tool-edit-position${isEditingPosition ? ' active' : ''}`} onClick={() => setEditingPositionImageId((current) => current === image.id ? null : image.id)} aria-pressed={isEditingPosition} aria-label={t(isEditingPosition ? 'image.finishPosition' : 'image.moveCaption')} title={t(isEditingPosition ? 'image.finishPosition' : 'image.moveCaption')}><Move size={17} /><span className="image-tool-card-action-label">{t(isEditingPosition ? 'image.done' : 'image.moveCaption')}</span></button>}
                       </div>
                       {captionMode === 'multiple' && <div className="image-tool-caption-card">
-                        {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type))}
+                        {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type), `image-caption-type-${image.id}`)}
                         <label className="field image-tool-text-field">
                           <span>{t('image.captionForImage', { number: index + 1 })}</span>
                           {imageCaptionType === 'price' ? (
@@ -757,72 +880,9 @@ export default function ImagePage() {
                           </button>
                         </div>
                       </div>}
-                      {captionMode === 'multiple' && <details className="image-tool-settings image-tool-item-settings">
-                        <summary>
-                          <span><Settings2 size={18} />{t('image.settingsForImage', { number: index + 1 })}</span>
-                          <ChevronDown size={18} className="image-tool-settings-chevron" />
-                        </summary>
-                        <div className="image-tool-settings-content">
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.alignment')}</legend>
-                            <div className="image-tool-alignment-options">
-                              {alignments.map(({ value, label, Icon }) => (
-                                <button key={value} type="button" className={`image-tool-align-button${imageAlignment === value ? ' active' : ''}`} aria-pressed={imageAlignment === value} onClick={() => setImageStyle(image.id, { alignment: value })}>
-                                  <Icon size={18} />{label}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment image-tool-font-size">
-                            <legend>{t('image.fontSize')}</legend>
-                            <div className="image-tool-alignment-options">
-                              {(['small', 'medium', 'large'] as const).map((size) => (
-                                <button key={size} type="button" className={`image-tool-align-button${imageFontSizeChoice === size ? ' active' : ''}`} aria-pressed={imageFontSizeChoice === size} onClick={() => setImageStyle(image.id, { fontSizeChoice: size })}>
-                                  <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.format')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['original', 'square'] as const).map((format) => (
-                                <button key={format} type="button" className={`image-tool-align-button${imageAspectMode === format ? ' active' : ''}`} aria-pressed={imageAspectMode === format} onClick={() => setImageStyle(image.id, { aspectMode: format })}>
-                                  {t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.textColor')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['black', 'pink'] as const).map((color) => (
-                                <button key={color} type="button" className={`image-tool-align-button${imageTextColor === color ? ' active' : ''}`} aria-pressed={imageTextColor === color} onClick={() => setImageStyle(image.id, { textColor: color })}>
-                                  <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <label className="image-tool-checkbox">
-                            <input className="checkbox checkbox-primary" type="checkbox" checked={imageShowLogo} onChange={(event) => setImageStyle(image.id, { showLogo: event.target.checked })} />
-                            <span>{t('image.showLogo')}</span>
-                          </label>
-                          <label className="image-tool-checkbox">
-                            <input className="checkbox checkbox-primary" type="checkbox" checked={imageShowWatermark} onChange={(event) => setImageStyle(image.id, { showWatermark: event.target.checked })} />
-                            <span>{t('image.showWatermark')}</span>
-                          </label>
-                          {imageShowWatermark && <fieldset className="image-tool-alignment">
-                            <legend>{t('image.watermarkOrientation')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['straight', 'diagonal'] as const).map((orientation) => (
-                                <button key={orientation} type="button" className={`image-tool-align-button${imageWatermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={imageWatermarkOrientation === orientation} onClick={() => setImageStyle(image.id, { watermarkOrientation: orientation })}>
-                                  {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>}
-                        </div>
-                      </details>}
+                      {captionMode === 'multiple' && <button type="button" className="image-tool-settings-trigger image-tool-item-settings" onClick={() => setSettingsTarget({ kind: 'image', imageId: image.id })}>
+                        <Settings2 size={18} /><span>{t('image.settingsForImage', { number: index + 1 })}</span>
+                      </button>}
                     </article>
                   )
                 })}
@@ -831,6 +891,10 @@ export default function ImagePage() {
           </div>
         </div>
       </div>
+      {settingsTarget && (settingsTarget.kind === 'global' || settingsImage) && <ImageSettingsDialog title={settingsTitle} onClose={() => setSettingsTarget(null)}>
+        {renderSettingsContent()}
+      </ImageSettingsDialog>}
+      {status && <p className="app-toast image-tool-toast" role="status">{status}</p>}
       {saveCooldown && <div className="image-tool-save-cooldown" aria-hidden="true" />}
       <BottomNavigation />
     </section>
