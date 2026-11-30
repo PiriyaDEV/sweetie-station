@@ -727,6 +727,12 @@ button.stat-tile svg { position: absolute; top: 11px; right: 10px; color: var(--
 .image-preview-full { width: 100%; max-height: 64dvh; border-radius: 20px; object-fit: contain; background: var(--mist); }
 .image-preview-close { position: absolute; top: 20px; right: 20px; z-index: 2; background: rgb(255 255 255 / 92%); }
 .image-preview-caption { margin: 0 6px 6px; font-size: 22px; }
+.image-settings-backdrop { z-index: 1200; }
+.image-settings-dialog { position: relative; display: grid; width: min(100%, 560px); max-height: min(86dvh, 760px); grid-template-rows: auto minmax(0, 1fr); gap: 14px; overflow: hidden; border-radius: 28px; padding: 18px; background: var(--white); box-shadow: 0 24px 80px rgb(38 24 31 / 28%); animation: sheet-up 200ms ease-out both; }
+.image-settings-dialog-header { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding-right: 48px; }
+.image-settings-dialog-header h2 { margin: 0; color: var(--pink-ink); font-size: 19px; }
+.image-settings-dialog .modal-close { position: absolute; top: 18px; right: 18px; }
+.image-settings-dialog .image-tool-settings-content { overflow-y: auto; overscroll-behavior: contain; padding: 2px 2px 6px; }
 .detail-hero-image { position: absolute; inset: 0; border: 0; padding: 0; background: none; cursor: zoom-in; }
 .detail-hero-image img { width: 100%; height: 100%; object-fit: cover; }
 
@@ -1026,13 +1032,9 @@ html, body, #root { background: #fff !important; }
 .image-tool-intro p { max-width: 46ch; margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
 .image-tool-composer-panel { display: grid; gap: 14px; border: 1px solid var(--mist-strong); border-radius: 20px; padding: 14px; background: #fff; box-shadow: var(--shadow-soft); }
 .image-tool-normal-caption { display: grid; gap: 12px; }
-.image-tool-settings { border: 1px solid var(--mist-strong); border-radius: 15px; background: #fff; }
-.image-tool-settings > summary { display: flex; min-height: 48px; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 13px; color: var(--pink-ink); font-size: 13px; font-weight: 700; cursor: pointer; list-style: none; }
-.image-tool-settings > summary::-webkit-details-marker { display: none; }
-.image-tool-settings > summary > span { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.image-tool-settings-chevron { flex: none; transition: transform .15s ease; }
-.image-tool-settings[open] .image-tool-settings-chevron { transform: rotate(180deg); }
-.image-tool-settings-content { display: grid; gap: 14px; border-top: 1px solid var(--mist-strong); padding: 13px; }
+.image-tool-settings-trigger { display: inline-flex; min-height: 48px; align-items: center; justify-content: center; gap: 8px; border: 1px solid var(--mist-strong); border-radius: 15px; padding: 10px 13px; background: #fff; color: var(--pink-ink); font-size: 13px; font-weight: 700; cursor: pointer; }
+.image-tool-settings-trigger:focus-visible, .image-tool-radio-option:focus-within { outline: 3px solid rgb(220 99 142 / 32%); outline-offset: 2px; }
+.image-tool-settings-content { display: grid; gap: 14px; padding: 0; }
 .image-tool-text-field { display: grid; gap: 7px; color: var(--ink); font-size: 12px; font-weight: 700; }
 .image-tool-text-field textarea { width: 100%; min-height: 104px; resize: vertical; border: 1px solid var(--mist-strong); border-radius: 13px; padding: 12px; background: #fff; color: var(--ink); font-size: 14px; line-height: 1.5; }
 .image-tool-text-field input { width: 100%; min-height: 48px; border: 1px solid var(--mist-strong); border-radius: 13px; padding: 0 12px; background: #fff; color: var(--ink); font-size: 16px; }
@@ -1061,10 +1063,15 @@ html, body, #root { background: #fff !important; }
 .image-tool-previews { display: grid; gap: 14px; }
 .image-tool-save-hint { margin: 8px 12px 0; color: var(--muted); font-size: 12px; text-align: center; }
 .image-tool-caption-card { display: grid; gap: 12px; border-top: 1px solid var(--mist); padding: 14px; }
-.image-tool-caption-type { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ink); font-size: 13px; font-weight: 700; }
-.image-tool-caption-type select { min-height: 38px; width: auto; min-width: 136px; }
+.image-tool-caption-type { min-width: 0; margin: 0; border: 0; padding: 0; color: var(--ink); font-size: 13px; font-weight: 700; }
+.image-tool-caption-type legend { margin-bottom: 7px; }
+.image-tool-radio-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.image-tool-radio-option { position: relative; display: flex; min-height: 42px; align-items: center; justify-content: center; border: 1px solid var(--mist-strong); border-radius: 12px; background: #fff; color: var(--ink-soft); font-size: 13px; font-weight: 700; cursor: pointer; }
+.image-tool-radio-option input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.image-tool-radio-option:has(input:checked) { border-color: var(--pink); background: var(--blush); color: var(--pink-ink); }
+.image-tool-radio-option:has(input:focus-visible) { outline: 3px solid rgb(220 99 142 / 32%); outline-offset: 2px; }
 .image-tool-save-cooldown { position: fixed; inset: 0; z-index: 1000; background: transparent; touch-action: none; overscroll-behavior: none; -webkit-touch-callout: none; }
-.image-tool-item-settings { margin: 0 14px 14px; }
+.image-tool-item-settings { width: calc(100% - 28px); margin: 0 14px 14px; }
 .image-tool-caption-actions { display: flex; gap: 7px; }
 .image-tool-caption-action { display: inline-flex; min-width: 0; min-height: 40px; flex: 1; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--mist-strong); border-radius: 12px; padding: 0 6px; background: #fff8fb; color: var(--pink-ink); font-size: 11px; font-weight: 700; text-align: center; }
 .image-tool-caption-action:disabled { opacity: .45; }
@@ -1113,7 +1120,10 @@ html, body, #root { background: #fff !important; }
   .image-tool-scroll { padding-top: 12px; }
   .image-tool-content { gap: 12px; }
   .image-tool-composer-panel { gap: 12px; border-radius: 18px; padding: 12px; }
-  .image-tool-settings-content { gap: 12px; padding: 12px; }
+  .image-tool-settings-content { gap: 12px; }
+  .image-settings-dialog { gap: 10px; border-radius: 22px; padding: 14px; }
+  .image-settings-dialog-header { min-height: 40px; }
+  .image-settings-dialog .modal-close { top: 14px; right: 14px; }
   .image-tool-caption-actions { gap: 6px; }
   .image-tool-caption-action { min-height: 42px; padding: 0 5px; font-size: 10.5px; }
   .image-tool-upload-actions { gap: 7px; }

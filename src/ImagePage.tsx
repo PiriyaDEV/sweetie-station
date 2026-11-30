@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlignCenter, AlignLeft, AlignRight, ChevronDown, ClipboardPaste, Copy, ImagePlus, Pencil, Settings2, Trash2 } from 'lucide-react'
+import { AlignCenter, AlignLeft, AlignRight, ClipboardPaste, Copy, ImagePlus, Pencil, Settings2, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { BottomNavigation, ScreenHeader } from './ui/components'
+import { ImageSettingsDialog } from './ui/ImageSettingsDialog'
 import sweetieLogo from './assets/sweetie-logo.webp'
 
 type TextAlignment = 'left' | 'center' | 'right'
@@ -256,6 +257,7 @@ export default function ImagePage() {
   const [showWatermark, setShowWatermark] = useState(initialSettings.showWatermark)
   const [watermarkOrientation, setWatermarkOrientation] = useState<WatermarkOrientation>(initialSettings.watermarkOrientation)
   const [editingPositionImageId, setEditingPositionImageId] = useState<string | null>(null)
+  const [settingsTarget, setSettingsTarget] = useState<{ kind: 'global' } | { kind: 'image'; imageId: string } | null>(null)
   const [textColor, setTextColor] = useState<TextColorChoice>(initialSettings.textColor)
   const fontScale = FONT_SCALE[fontSizeChoice]
   const [status, setStatus] = useState('')
@@ -449,14 +451,18 @@ export default function ImagePage() {
     setImageCaption(id, type === 'price' ? text.replace(/\D/g, '') : text, type)
   }
 
-  const renderCaptionTypePicker = (value: CaptionType, onChange: (type: CaptionType) => void) => (
-    <label className="image-tool-caption-type">
-      <span>{t('image.captionType')}</span>
-      <select className="select select-bordered" value={value} onChange={(event) => onChange(event.target.value as CaptionType)}>
-        <option value="custom">{t('image.captionCustom')}</option>
-        <option value="price">{t('image.captionPrice')}</option>
-      </select>
-    </label>
+  const renderCaptionTypePicker = (value: CaptionType, onChange: (type: CaptionType) => void, name: string) => (
+    <fieldset className="image-tool-caption-type">
+      <legend>{t('image.captionType')}</legend>
+      <div className="image-tool-radio-options">
+        {(['custom', 'price'] as const).map((type) => (
+          <label className="image-tool-radio-option" key={type}>
+            <input type="radio" name={name} value={type} checked={value === type} onChange={() => onChange(type)} />
+            <span>{t(`image.caption${type[0].toUpperCase()}${type.slice(1)}`)}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
   )
 
   const clearImages = () => {
@@ -541,6 +547,90 @@ export default function ImagePage() {
     { value: 'right', label: t('image.alignRight'), Icon: AlignRight },
   ]
 
+  const settingsImage = settingsTarget?.kind === 'image' ? images.find((image) => image.id === settingsTarget.imageId) : undefined
+  const activeSettings: ImageStyleSettings = settingsImage ? {
+    alignment: settingsImage.alignment ?? alignment,
+    fontSizeChoice: settingsImage.fontSizeChoice ?? fontSizeChoice,
+    aspectMode: settingsImage.aspectMode ?? aspectMode,
+    textColor: settingsImage.textColor ?? textColor,
+    showLogo: settingsImage.showLogo ?? showLogo,
+    showWatermark: settingsImage.showWatermark ?? showWatermark,
+    watermarkOrientation: settingsImage.watermarkOrientation ?? watermarkOrientation,
+  } : { alignment, fontSizeChoice, aspectMode, textColor, showLogo, showWatermark, watermarkOrientation }
+  const updateActiveSettings = (patch: Partial<ImageStyleSettings>) => {
+    if (settingsTarget?.kind === 'image') {
+      setImageStyle(settingsTarget.imageId, patch)
+      return
+    }
+    if (patch.alignment !== undefined) setAlignment(patch.alignment)
+    if (patch.fontSizeChoice !== undefined) setFontSizeChoice(patch.fontSizeChoice)
+    if (patch.aspectMode !== undefined) setAspectMode(patch.aspectMode)
+    if (patch.textColor !== undefined) setTextColor(patch.textColor)
+    if (patch.showLogo !== undefined) setShowLogo(patch.showLogo)
+    if (patch.showWatermark !== undefined) setShowWatermark(patch.showWatermark)
+    if (patch.watermarkOrientation !== undefined) setWatermarkOrientation(patch.watermarkOrientation)
+  }
+  const renderSettingsContent = () => (
+    <>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.alignment')}</legend>
+        <div className="image-tool-alignment-options">
+          {alignments.map(({ value, label, Icon }) => (
+            <button key={value} type="button" className={`image-tool-align-button${activeSettings.alignment === value ? ' active' : ''}`} aria-pressed={activeSettings.alignment === value} onClick={() => updateActiveSettings({ alignment: value })}>
+              <Icon size={18} />{label}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment image-tool-font-size">
+        <legend>{t('image.fontSize')}</legend>
+        <div className="image-tool-alignment-options">
+          {(['small', 'medium', 'large'] as const).map((size) => (
+            <button key={size} type="button" className={`image-tool-align-button${activeSettings.fontSizeChoice === size ? ' active' : ''}`} aria-pressed={activeSettings.fontSizeChoice === size} onClick={() => updateActiveSettings({ fontSizeChoice: size })}>
+              <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.format')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['original', 'square'] as const).map((format) => (
+            <button key={format} type="button" className={`image-tool-align-button${activeSettings.aspectMode === format ? ' active' : ''}`} aria-pressed={activeSettings.aspectMode === format} onClick={() => updateActiveSettings({ aspectMode: format })}>{t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}</button>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset className="image-tool-alignment">
+        <legend>{t('image.textColor')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['black', 'pink'] as const).map((color) => (
+            <button key={color} type="button" className={`image-tool-align-button${activeSettings.textColor === color ? ' active' : ''}`} aria-pressed={activeSettings.textColor === color} onClick={() => updateActiveSettings({ textColor: color })}>
+              <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>
+      <label className="image-tool-checkbox">
+        <input className="checkbox checkbox-primary" type="checkbox" checked={activeSettings.showLogo} onChange={(event) => updateActiveSettings({ showLogo: event.target.checked })} />
+        <span>{t('image.showLogo')}</span>
+      </label>
+      <label className="image-tool-checkbox">
+        <input className="checkbox checkbox-primary" type="checkbox" checked={activeSettings.showWatermark} onChange={(event) => updateActiveSettings({ showWatermark: event.target.checked })} />
+        <span>{t('image.showWatermark')}</span>
+      </label>
+      {activeSettings.showWatermark && <fieldset className="image-tool-alignment">
+        <legend>{t('image.watermarkOrientation')}</legend>
+        <div className="image-tool-alignment-options image-tool-format-options">
+          {(['straight', 'diagonal'] as const).map((orientation) => (
+            <button key={orientation} type="button" className={`image-tool-align-button${activeSettings.watermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={activeSettings.watermarkOrientation === orientation} onClick={() => updateActiveSettings({ watermarkOrientation: orientation })}>
+              {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
+            </button>
+          ))}
+        </div>
+      </fieldset>}
+    </>
+  )
+
   return (
     <section className="app-screen image-tool-screen" aria-label={t('image.title')}>
       <ScreenHeader subtitle={t('image.title')} />
@@ -555,17 +645,18 @@ export default function ImagePage() {
             <div className="image-tool-composer-panel">
               <fieldset className="image-tool-alignment image-tool-mode-picker">
               <legend>{t('image.mode')}</legend>
-              <div className="image-tool-alignment-options image-tool-format-options">
+              <div className="image-tool-radio-options">
                 {(['normal', 'multiple'] as const).map((mode) => (
-                  <button key={mode} type="button" className={`image-tool-align-button${captionMode === mode ? ' active' : ''}`} aria-pressed={captionMode === mode} onClick={() => switchCaptionMode(mode)}>
-                    {t(`image.mode${mode[0].toUpperCase()}${mode.slice(1)}`)}
-                  </button>
+                  <label key={mode} className="image-tool-radio-option">
+                    <input type="radio" name="image-caption-mode" value={mode} checked={captionMode === mode} onChange={() => switchCaptionMode(mode)} />
+                    <span>{t(`image.mode${mode[0].toUpperCase()}${mode.slice(1)}`)}</span>
+                  </label>
                 ))}
               </div>
             </fieldset>
 
             {captionMode === 'normal' ? <div className="image-tool-normal-caption">
-              {renderCaptionTypePicker(captionType, changeNormalCaptionType)}
+              {renderCaptionTypePicker(captionType, changeNormalCaptionType, 'image-caption-type-normal')}
               <label className="field image-tool-text-field">
                 <span>{t('image.textLabel')}</span>
                 {captionType === 'price' ? (
@@ -594,79 +685,11 @@ export default function ImagePage() {
               {captionMode === 'multiple' && <button type="button" className="image-tool-clear" onClick={clearImages} disabled={images.length === 0 && caption.trim() === ''}><Trash2 size={17} />{t('image.clearImages')}</button>}
             </div>
 
-            {captionMode === 'normal' && <details className="image-tool-settings">
-              <summary>
-                <span><Settings2 size={18} />{t('image.settings')}</span>
-                <ChevronDown size={18} className="image-tool-settings-chevron" />
-              </summary>
-              <div className="image-tool-settings-content">
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.alignment')}</legend>
-                  <div className="image-tool-alignment-options">
-                    {alignments.map(({ value, label, Icon }) => (
-                      <button key={value} type="button" className={`image-tool-align-button${alignment === value ? ' active' : ''}`} aria-pressed={alignment === value} onClick={() => setAlignment(value)}>
-                        <Icon size={18} />{label}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
+            {captionMode === 'normal' && <button type="button" className="image-tool-settings-trigger" onClick={() => setSettingsTarget({ kind: 'global' })}>
+              <Settings2 size={18} /><span>{t('image.settings')}</span>
+            </button>}
 
-                <fieldset className="image-tool-alignment image-tool-font-size">
-                  <legend>{t('image.fontSize')}</legend>
-                  <div className="image-tool-alignment-options">
-                    {(['small', 'medium', 'large'] as const).map((size) => (
-                      <button key={size} type="button" className={`image-tool-align-button${fontSizeChoice === size ? ' active' : ''}`} aria-pressed={fontSizeChoice === size} onClick={() => setFontSizeChoice(size)}>
-                        <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.format')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['original', 'square'] as const).map((format) => (
-                      <button key={format} type="button" className={`image-tool-align-button${aspectMode === format ? ' active' : ''}`} aria-pressed={aspectMode === format} onClick={() => setAspectMode(format)}>
-                        {t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <fieldset className="image-tool-alignment">
-                  <legend>{t('image.textColor')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['black', 'pink'] as const).map((color) => (
-                      <button key={color} type="button" className={`image-tool-align-button${textColor === color ? ' active' : ''}`} aria-pressed={textColor === color} onClick={() => setTextColor(color)}>
-                        <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>
-
-                <label className="image-tool-checkbox">
-                  <input className="checkbox checkbox-primary" type="checkbox" checked={showLogo} onChange={(event) => setShowLogo(event.target.checked)} />
-                  <span>{t('image.showLogo')}</span>
-                </label>
-                <label className="image-tool-checkbox">
-                  <input className="checkbox checkbox-primary" type="checkbox" checked={showWatermark} onChange={(event) => setShowWatermark(event.target.checked)} />
-                  <span>{t('image.showWatermark')}</span>
-                </label>
-                {showWatermark && <fieldset className="image-tool-alignment">
-                  <legend>{t('image.watermarkOrientation')}</legend>
-                  <div className="image-tool-alignment-options image-tool-format-options">
-                    {(['straight', 'diagonal'] as const).map((orientation) => (
-                      <button key={orientation} type="button" className={`image-tool-align-button${watermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={watermarkOrientation === orientation} onClick={() => setWatermarkOrientation(orientation)}>
-                        {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
-                      </button>
-                    ))}
-                  </div>
-                </fieldset>}
-              </div>
-            </details>}
-
-
-              {status && <p className="image-tool-status" role="status">{status}</p>}
+            {status && <p className="image-tool-status" role="status">{status}</p>}
             </div>
             {images.length > 0 && (
               <section className="image-tool-previews" aria-label={t('image.previews')}>
@@ -699,7 +722,7 @@ export default function ImagePage() {
                         ref={(node) => { if (node) previewFrames.current.set(image.id, node); else previewFrames.current.delete(image.id) }}
                         style={{ width: `min(100%, ${previewWidth}px)`, aspectRatio: `${output.width} / ${output.height}` }}
                       >
-                        {composedPreviewUrl && !isEditingPosition ? (
+                        {composedPreviewUrl && previewIsCurrent && !isEditingPosition ? (
                           <img className="image-tool-composed-preview" src={composedPreviewUrl} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={startSaveCooldown} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
                         ) : <>
                           <img className={`image-tool-preview-source${isIOSHomeScreen ? ' no-long-press' : ''}`} src={image.url} alt={t('image.previewAlt', { name: image.file.name })} draggable={false} onContextMenu={(event) => { if (isIOSHomeScreen || isEditingPosition || !composedPreviewUrl) event.preventDefault() }} onLoad={(event) => setImageDimensions(image.id, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight)} />
@@ -733,7 +756,7 @@ export default function ImagePage() {
                         </>}
                         {!previewIsCurrent && !isEditingPosition && <div className="image-tool-preview-pending" role="status" aria-live="polite" onContextMenu={(event) => event.preventDefault()}>{t('image.preparingPreview')}</div>}
                       </div>
-                      {composedPreviewUrl && !isEditingPosition && <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>}
+                      {composedPreviewUrl && previewIsCurrent && !isEditingPosition && <p className="image-tool-save-hint">{t('image.longPressSaveHint')}</p>}
                       {isEditingPosition && <p className="image-tool-drag-hint">{t('image.dragHint')}</p>}
                       <div className="image-tool-card-footer">
                         <span className="image-tool-file-name" title={image.file.name}>{image.file.name}</span>
@@ -741,7 +764,7 @@ export default function ImagePage() {
                         <button type="button" className={`image-tool-card-action image-tool-edit-position${isEditingPosition ? ' active' : ''}`} onClick={() => setEditingPositionImageId((current) => current === image.id ? null : image.id)} aria-pressed={isEditingPosition} aria-label={t(isEditingPosition ? 'image.finishPosition' : 'image.editPosition')} disabled={!imageCaption.trim()}><Pencil size={17} /></button>
                       </div>
                       {captionMode === 'multiple' && <div className="image-tool-caption-card">
-                        {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type))}
+                        {renderCaptionTypePicker(imageCaptionType, (type) => changeImageCaptionType(image.id, imageCaptionValue, type), `image-caption-type-${image.id}`)}
                         <label className="field image-tool-text-field">
                           <span>{t('image.captionForImage', { number: index + 1 })}</span>
                           {imageCaptionType === 'price' ? (
@@ -757,72 +780,9 @@ export default function ImagePage() {
                           </button>
                         </div>
                       </div>}
-                      {captionMode === 'multiple' && <details className="image-tool-settings image-tool-item-settings">
-                        <summary>
-                          <span><Settings2 size={18} />{t('image.settingsForImage', { number: index + 1 })}</span>
-                          <ChevronDown size={18} className="image-tool-settings-chevron" />
-                        </summary>
-                        <div className="image-tool-settings-content">
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.alignment')}</legend>
-                            <div className="image-tool-alignment-options">
-                              {alignments.map(({ value, label, Icon }) => (
-                                <button key={value} type="button" className={`image-tool-align-button${imageAlignment === value ? ' active' : ''}`} aria-pressed={imageAlignment === value} onClick={() => setImageStyle(image.id, { alignment: value })}>
-                                  <Icon size={18} />{label}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment image-tool-font-size">
-                            <legend>{t('image.fontSize')}</legend>
-                            <div className="image-tool-alignment-options">
-                              {(['small', 'medium', 'large'] as const).map((size) => (
-                                <button key={size} type="button" className={`image-tool-align-button${imageFontSizeChoice === size ? ' active' : ''}`} aria-pressed={imageFontSizeChoice === size} onClick={() => setImageStyle(image.id, { fontSizeChoice: size })}>
-                                  <span className="image-tool-size-preview" style={{ fontSize: `${Math.round(FONT_SCALE[size] * 2.5)}px` }}>A</span>{t(`image.font${size[0].toUpperCase()}${size.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.format')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['original', 'square'] as const).map((format) => (
-                                <button key={format} type="button" className={`image-tool-align-button${imageAspectMode === format ? ' active' : ''}`} aria-pressed={imageAspectMode === format} onClick={() => setImageStyle(image.id, { aspectMode: format })}>
-                                  {t(`image.format${format[0].toUpperCase()}${format.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <fieldset className="image-tool-alignment">
-                            <legend>{t('image.textColor')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['black', 'pink'] as const).map((color) => (
-                                <button key={color} type="button" className={`image-tool-align-button${imageTextColor === color ? ' active' : ''}`} aria-pressed={imageTextColor === color} onClick={() => setImageStyle(image.id, { textColor: color })}>
-                                  <span className={`image-tool-color-swatch ${color}`} aria-hidden="true" />{t(`image.color${color[0].toUpperCase()}${color.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>
-                          <label className="image-tool-checkbox">
-                            <input className="checkbox checkbox-primary" type="checkbox" checked={imageShowLogo} onChange={(event) => setImageStyle(image.id, { showLogo: event.target.checked })} />
-                            <span>{t('image.showLogo')}</span>
-                          </label>
-                          <label className="image-tool-checkbox">
-                            <input className="checkbox checkbox-primary" type="checkbox" checked={imageShowWatermark} onChange={(event) => setImageStyle(image.id, { showWatermark: event.target.checked })} />
-                            <span>{t('image.showWatermark')}</span>
-                          </label>
-                          {imageShowWatermark && <fieldset className="image-tool-alignment">
-                            <legend>{t('image.watermarkOrientation')}</legend>
-                            <div className="image-tool-alignment-options image-tool-format-options">
-                              {(['straight', 'diagonal'] as const).map((orientation) => (
-                                <button key={orientation} type="button" className={`image-tool-align-button${imageWatermarkOrientation === orientation ? ' active' : ''}`} aria-pressed={imageWatermarkOrientation === orientation} onClick={() => setImageStyle(image.id, { watermarkOrientation: orientation })}>
-                                  {t(`image.watermark${orientation[0].toUpperCase()}${orientation.slice(1)}`)}
-                                </button>
-                              ))}
-                            </div>
-                          </fieldset>}
-                        </div>
-                      </details>}
+                      {captionMode === 'multiple' && <button type="button" className="image-tool-settings-trigger image-tool-item-settings" onClick={() => setSettingsTarget({ kind: 'image', imageId: image.id })}>
+                        <Settings2 size={18} /><span>{t('image.settingsForImage', { number: index + 1 })}</span>
+                      </button>}
                     </article>
                   )
                 })}
@@ -831,6 +791,12 @@ export default function ImagePage() {
           </div>
         </div>
       </div>
+      {settingsTarget && (settingsTarget.kind === 'global' || settingsImage) && <ImageSettingsDialog
+        title={settingsTarget.kind === 'global' ? t('image.settings') : t('image.settingsForImage', { number: images.findIndex((image) => image.id === settingsTarget.imageId) + 1 })}
+        onClose={() => setSettingsTarget(null)}
+      >
+        {renderSettingsContent()}
+      </ImageSettingsDialog>}
       {saveCooldown && <div className="image-tool-save-cooldown" aria-hidden="true" />}
       <BottomNavigation />
     </section>
