@@ -27,7 +27,7 @@ const resources = {
       auth: { kicker: 'Sweetie Station admin', title: 'Admin sign in', username: 'Username', password: 'Password', showPassword: 'Show password', hidePassword: 'Hide password', signIn: 'Sign in', signingIn: 'Signing in…', logout: 'Log out', invalid: 'Incorrect username or password.', connectionError: 'Could not connect. Please try again.', secureSession: 'Your session is protected.' },
       detail: {
         orderDay: '{{day}}', quantity: '{{count}} {{unit}}', piece: 'pc', pieces: 'pcs', paymentFull: 'Paid in full', paymentDeposit: 'Deposit', paymentUnpaid: 'Unpaid',
-        shippingNotOrdered: 'Not ordered', shippingOrdered: 'Ordered', shippingInbound: 'Waiting for Thailand', shippingSent: 'Shipped', notSet: 'Not listed', lineName: 'LINE name', customer: 'Customer', mockCustomerImage: 'Mock customer avatar',
+        shippingNotOrdered: 'Not ordered', shippingOrdered: 'Ordered', shippingInbound: 'Waiting for Thailand', shippingSent: 'Shipped', shippingArrived: 'Arrived in Thailand', shippingReady: 'Ready to ship', notSet: 'Not listed', lineName: 'LINE name', customer: 'Customer', mockCustomerImage: 'Mock customer avatar',
         items: 'Items', itemNumber: 'Order item {{number}}', itemImage: 'Order item {{number}}, photo {{image}}', photoName: 'Photo name', profitMargin: 'Profit margin', itemProfit: 'Profit', itemProfitPerUnit: 'Profit / item', previewImage: 'View full-size image', imagePreview: 'Product image preview', closeImagePreview: 'Close image preview', campaign: 'Campaign', discount: 'Campaign discount', saveCampaign: 'Save campaign', savingCampaign: 'Saving…', totalBeforeDiscount: 'Before discount', totalAfterDiscount: 'After discount',
         totalSales: 'Sales total', totalProfit: 'Total profit', bank: 'Paid so far', deposit: 'Deposit due',
       },
@@ -56,6 +56,17 @@ const resources = {
       sheet: {
         loading: 'Loading workbook sheets…', loadingShort: 'Loading…', loadingMoreData: 'Downloading more orders…', loadMoreError: 'Could not download the next batch.', empty: 'No orders in this sheet yet.',
         error: 'Could not load this sheet.', errorShort: 'Unavailable', retry: 'Retry',
+      },
+      fulfillment: {
+        label: 'Item type', ready: 'Ready to ship', preorder: 'Preorder',
+        readyHint: 'In hand now: add its cost before saving.', preorderHint: 'Cost can wait: add it when you mark the order as bought.', fromStockHint: 'Picked from stock, so it is ready to ship.',
+      },
+      progress: {
+        title: 'Order steps', created: 'Order created', paid: 'Customer paid', markPaid: 'Tick once paid in full', paidDone: 'Paid in full',
+        purchased: 'Bought for customer', markPurchased: 'Mark as bought', costIntro: 'Add each preorder item’s cost and the rate you paid.', confirmPurchased: 'Save as bought', purchasedNote: 'Rate {{rate}} THB/CNY',
+        arrived: 'Arrived in Thailand', markArrived: 'Mark as arrived',
+        shipped: 'Shipped', markShipped: 'Mark as shipped', trackingNo: 'Tracking no.', trackingPlaceholder: 'e.g. TH1234567890', confirmShipped: 'Save as shipped',
+        undo: 'Undo', copy: 'Copy',
       },
       chat: {
         title: 'Chat', refresh: 'Refresh chats', search: 'Search name or message', clearSearch: 'Clear search', filter: 'Filter chats', all: 'All', unreadOnly: 'Unread', loading: 'Loading chats…', loadError: 'Could not load chats.', empty: 'No LINE chats yet. New customer messages will show up here.', noMatch: 'No chats match this search.', noUnread: 'All caught up — no unread chats.', unknownCustomer: 'LINE customer', peekStillUnread: 'Preview only · still {{count}} unread', peekRead: 'Preview', peekClose: 'Close', peekOpen: 'Open chat', unreadCount: '{{count}} unread', unreadCustomers: '{{count}} customers with unread messages', you: 'You',
@@ -99,7 +110,7 @@ const resources = {
       auth: { kicker: 'ผู้ดูแล Sweetie Station', title: 'เข้าสู่ระบบผู้ดูแล', username: 'ชื่อผู้ใช้', password: 'รหัสผ่าน', showPassword: 'แสดงรหัสผ่าน', hidePassword: 'ซ่อนรหัสผ่าน', signIn: 'เข้าสู่ระบบ', signingIn: 'กำลังเข้าสู่ระบบ…', logout: 'ออกจากระบบ', invalid: 'ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง', connectionError: 'เชื่อมต่อไม่สำเร็จ กรุณาลองอีกครั้ง', secureSession: 'เซสชันของคุณได้รับการปกป้อง' },
       detail: {
         orderDay: '{{day}}', quantity: '{{count}} {{unit}}', piece: 'ชิ้น', pieces: 'ชิ้น', paymentFull: 'จ่ายเต็มแล้ว', paymentDeposit: 'มัดจำ', paymentUnpaid: 'ยังไม่ได้ชำระ',
-        shippingNotOrdered: 'ยังไม่ได้สั่ง', shippingOrdered: 'สั่งแล้ว', shippingInbound: 'รอเข้าไทย', shippingSent: 'ส่งแล้ว', notSet: 'ไม่มีข้อมูล', lineName: 'ชื่อไลน์', customer: 'ชื่อลูกค้า', mockCustomerImage: 'รูปโปรไฟล์ตัวอย่าง',
+        shippingNotOrdered: 'ยังไม่ได้สั่ง', shippingOrdered: 'สั่งแล้ว', shippingInbound: 'รอเข้าไทย', shippingSent: 'ส่งแล้ว', shippingArrived: 'ถึงไทยแล้ว', shippingReady: 'รอส่ง', notSet: 'ไม่มีข้อมูล', lineName: 'ชื่อไลน์', customer: 'ชื่อลูกค้า', mockCustomerImage: 'รูปโปรไฟล์ตัวอย่าง',
         items: 'รายการสินค้า', itemNumber: 'รายการที่ {{number}}', itemImage: 'รายการที่ {{number}} รูปที่ {{image}}', photoName: 'ชื่อรูปภาพ', profitMargin: 'อัตรากำไร', itemProfit: 'กำไรสินค้า', itemProfitPerUnit: 'กำไร/ชิ้น', previewImage: 'ดูรูปสินค้าแบบเต็มขนาด', imagePreview: 'ตัวอย่างรูปสินค้า', closeImagePreview: 'ปิดรูปสินค้า', campaign: 'แคมเปญ', discount: 'ส่วนลดแคมเปญ', saveCampaign: 'บันทึกแคมเปญ', savingCampaign: 'กำลังบันทึก…', totalBeforeDiscount: 'ก่อนหักส่วนลด', totalAfterDiscount: 'หลังหักส่วนลด',
         totalSales: 'ยอดขายรวม', totalProfit: 'กำไรรวม', bank: 'ยอดที่โอนแล้ว', deposit: 'ยอดมัดจำที่เหลือ',
       },
@@ -128,6 +139,17 @@ const resources = {
       sheet: {
         loading: 'กำลังโหลดข้อมูลทุกชีต…', loadingShort: 'กำลังโหลด…', loadingMoreData: 'กำลังดาวน์โหลดออเดอร์เพิ่ม…', loadMoreError: 'ดาวน์โหลดออเดอร์ชุดถัดไปไม่สำเร็จ', empty: 'ยังไม่มีออเดอร์ในชีตนี้',
         error: 'โหลดชีตนี้ไม่สำเร็จ', errorShort: 'โหลดไม่ได้', retry: 'ลองอีกครั้ง',
+      },
+      fulfillment: {
+        label: 'ประเภทสินค้า', ready: 'พร้อมส่ง', preorder: 'พรีออเดอร์',
+        readyHint: 'มีของอยู่แล้ว ต้องใส่ต้นทุนก่อนบันทึก', preorderHint: 'ยังไม่ต้องใส่ต้นทุน ใส่ตอนกดว่าซื้อให้แล้ว', fromStockHint: 'เลือกจากสต็อก จึงเป็นสินค้าพร้อมส่ง',
+      },
+      progress: {
+        title: 'ขั้นตอนออเดอร์', created: 'สร้างออเดอร์แล้ว', paid: 'ลูกค้าจ่ายเงิน', markPaid: 'ติ๊กเมื่อจ่ายครบ', paidDone: 'จ่ายครบแล้ว',
+        purchased: 'ซื้อให้แล้ว', markPurchased: 'กดว่าซื้อให้แล้ว', costIntro: 'ใส่ต้นทุนของสินค้าพรีออเดอร์แต่ละชิ้น และเรทที่จ่ายจริง', confirmPurchased: 'บันทึกว่าซื้อแล้ว', purchasedNote: 'เรท {{rate}} บาท/หยวน',
+        arrived: 'ของถึงไทยแล้ว', markArrived: 'กดว่าของมาแล้ว',
+        shipped: 'ส่งของแล้ว', markShipped: 'กดว่าส่งแล้ว', trackingNo: 'เลขพัสดุ', trackingPlaceholder: 'เช่น TH1234567890', confirmShipped: 'บันทึกว่าส่งแล้ว',
+        undo: 'ย้อนกลับ', copy: 'คัดลอก',
       },
       chat: {
         title: 'แชท', refresh: 'รีเฟรชแชท', search: 'ค้นหาชื่อหรือข้อความ', clearSearch: 'ล้างคำค้นหา', filter: 'กรองแชท', all: 'ทั้งหมด', unreadOnly: 'ยังไม่อ่าน', loading: 'กำลังโหลดแชท…', loadError: 'โหลดแชทไม่สำเร็จ', empty: 'ยังไม่มีแชท LINE ข้อความใหม่จากลูกค้าจะแสดงที่นี่', noMatch: 'ไม่พบแชทที่ตรงกับคำค้นหา', noUnread: 'อ่านครบแล้ว ไม่มีแชทค้าง', unknownCustomer: 'ลูกค้า LINE', peekStillUnread: 'ดูตัวอย่าง · ยังไม่อ่าน {{count}} ข้อความ', peekRead: 'ดูตัวอย่าง', peekClose: 'ปิด', peekOpen: 'เปิดแชท', unreadCount: 'ยังไม่อ่าน {{count}} ข้อความ', unreadCustomers: 'ลูกค้ายังไม่อ่าน {{count}} คน', you: 'คุณ',

@@ -43,6 +43,7 @@ function asOrder(row, lines) {
     customerName: row.customer_name || '',
     paymentStatus: row.payment_status || '',
     shippingStatus: row.shipping_status || '',
+    trackingNo: row.tracking_no || '',
     lines,
     totalSales: numeric(row.total_sales),
     grossSales: numeric(row.gross_sales),
@@ -86,7 +87,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     `SELECT id, sheet_id, sheet_row, day, line_name, line_user_id, customer_name,
             payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
             gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent,
-            quantity, source_type, updated_at
+            quantity, source_type, updated_at, tracking_no
        FROM orders WHERE sheet_id = $1
       ORDER BY sheet_row ASC, id ASC OFFSET $2 LIMIT $3`,
     [sheetId, offset, limit],
@@ -97,7 +98,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     const linesResult = await db.query(
       `SELECT l.order_id, l.id, l.line_index, l.source_row, l.item_name, l.image_name,
               l.quantity, l.sale_price, l.bank_amount, l.deposit_amount, l.profit_amount,
-              l.profit_percent, l.cost_rmb, l.cost_thb, l.product_id, o.source_type,
+              l.profit_percent, l.cost_rmb, l.cost_thb, l.product_id, l.fulfillment, o.source_type,
               l.images AS line_images, r.images AS source_images, l.attributes
          FROM order_lines l
          JOIN orders o ON o.id = l.order_id
@@ -121,6 +122,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
         costRMB: line.cost_rmb == null ? null : numeric(line.cost_rmb),
         costTHB: line.cost_thb == null ? null : numeric(line.cost_thb),
         productId: line.product_id || undefined,
+        fulfillment: line.fulfillment === 'ready' ? 'ready' : 'preorder',
         images: resolveOrderLineImages({ sourceType: line.source_type, lineImages: line.line_images, sourceImages: line.source_images }),
         attributes: Array.isArray(line.attributes) ? line.attributes : [],
       })
@@ -188,8 +190,8 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         id, sheet_id, source_tab_id, source_key, source_type, sheet_row, day, line_name, line_user_id,
         customer_name, payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
         gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent, quantity,
-        sync_run_id, created_at, updated_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+        sync_run_id, created_at, updated_at, tracking_no
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
       ON CONFLICT (id) DO UPDATE SET
         source_type=EXCLUDED.source_type, sheet_row=EXCLUDED.sheet_row, day=EXCLUDED.day,
         line_name=EXCLUDED.line_name, line_user_id=EXCLUDED.line_user_id, customer_name=EXCLUDED.customer_name,
@@ -198,7 +200,7 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         campaign_discount=EXCLUDED.campaign_discount, gross_sales=EXCLUDED.gross_sales,
         total_sales=EXCLUDED.total_sales, bank_total=EXCLUDED.bank_total, deposit_total=EXCLUDED.deposit_total,
         profit_amount=EXCLUDED.profit_amount, profit_percent=EXCLUDED.profit_percent,
-        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at`,
+        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at, tracking_no=EXCLUDED.tracking_no`,
       [
         orderId, sheetId, existing?.source_tab_id ?? sheet.source_tab_id ?? null, existing?.source_key ?? null,
         sourceType, firstRow, String(order.day ?? ''), String(order.lineName ?? ''), order.lineUserId ?? null,
@@ -207,7 +209,7 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         Number(order.grossSales ?? order.totalSales) || 0, Number(order.totalSales) || 0,
         Number(order.bankTotal) || 0, Number(order.depositTotal) || 0, order.profitAmount ?? null,
         order.profitPercent ?? null, Number(order.quantity) || 0, existing?.sync_run_id ?? null,
-        existing?.created_at ?? now, now,
+        existing?.created_at ?? now, now, String(order.trackingNo ?? '').trim().slice(0, 120),
       ],
     )
     // Take items picked from stock out of stock; on an edit, only the difference. Products deleted since are skipped.
@@ -231,8 +233,8 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         `INSERT INTO order_lines (
           id, order_id, line_index, source_tab_id, source_row, item_name, image_name,
           quantity, sale_price, bank_amount, deposit_amount, profit_amount, profit_percent,
-          cost_rmb, cost_thb, images, attributes, product_id
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18)`,
+          cost_rmb, cost_thb, images, attributes, product_id, fulfillment
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19)`,
         [
           `${orderId}:${index}`, orderId, index, existing?.source_tab_id ?? sheet.source_tab_id ?? null,
           rowNumber, String(line.itemName ?? ''), line.imageName ?? null, Number(line.quantity) || 0,
@@ -240,6 +242,7 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
           line.profitAmount ?? null, line.profitPercent ?? null, line.costRMB ?? null, line.costTHB ?? null,
           JSON.stringify(Array.isArray(line.images) ? line.images : []), JSON.stringify(Array.isArray(line.attributes) ? line.attributes : []),
           typeof line.productId === 'string' && PRODUCT_ID.test(line.productId) ? line.productId : null,
+          line.fulfillment === 'ready' ? 'ready' : 'preorder',
         ],
       )
     }

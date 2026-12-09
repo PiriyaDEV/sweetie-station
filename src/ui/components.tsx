@@ -49,7 +49,7 @@ export function StatusBadge({ status = '', type, label }: { status?: string; typ
   const className = type === 'payment' ? paymentBadgeClass(status) : shippingBadgeClass(status)
   const emoji = type === 'payment'
     ? status === 'จ่ายเต็ม' ? '✅' : status === 'มัดจำ' ? '💰' : status === 'ยังไม่ได้ชำระ' ? '⏳' : '❔'
-    : status === 'ส่งแล้ว' ? '📦' : status === 'รอเข้าไทย' ? '🚢' : status === 'สั่งแล้ว' ? '🛍️' : status === 'ยังไม่ได้สั่ง' ? '⏳' : '❔'
+    : status === 'ส่งแล้ว' ? '📦' : status === 'รอเข้าไทย' ? '🚢' : status === 'ถึงไทยแล้ว' ? '🏠' : status === 'รอส่ง' ? '📮' : status === 'สั่งแล้ว' ? '🛍️' : status === 'ยังไม่ได้สั่ง' ? '⏳' : '❔'
   return <span className={`status-badge ${type} ${className}`}><span className="status-badge-emoji" aria-hidden="true">{emoji}</span>{text}</span>
 }
 

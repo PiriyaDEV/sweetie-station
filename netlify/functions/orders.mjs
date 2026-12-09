@@ -33,6 +33,11 @@ export default async function handler(request) {
     return jsonResponse(400, { error: 'A database sheet ID and at least one order item are required.' }, headers)
   }
 
+  // A ready-to-ship item is already in hand, so its cost must be known now. Preorder costs come when they are bought.
+  const readyWithoutCost = body.order.lines.filter((line) => isRecord(line) && line.fulfillment === 'ready' && (line.costRMB === null || line.costRMB === undefined || line.costRMB === ''))
+  if (readyWithoutCost.length) return jsonResponse(400, { error: 'Ready-to-ship items need a cost.', code: 'ready_cost_required' }, headers)
+  if (body.order.trackingNo !== undefined && (typeof body.order.trackingNo !== 'string' || body.order.trackingNo.length > 120)) return jsonResponse(400, { error: 'Invalid tracking number.' }, headers)
+
   try {
     const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)

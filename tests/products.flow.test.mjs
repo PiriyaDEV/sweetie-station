@@ -59,6 +59,22 @@ test('saving an order takes picked items out of stock, and edits only move the d
   assert.equal(await stockNow(), 3)
 })
 
+test('ready-to-ship items need a cost; preorder items and tracking numbers are saved as given', async () => {
+  const item = (extra) => ({ itemName: 'Bow', quantity: 1, salePrice: 200, bankAmount: 0, depositAmount: 0, profitAmount: null, profitPercent: null, images: [], attributes: [], ...extra })
+  const saveOrder = (method, order) => ordersHandler(new Request(`${origin}/api/orders`, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ gid: 'dec', order }) }))
+
+  const missingCost = await saveOrder('POST', { lineName: 'pound', lines: [item({ fulfillment: 'ready', costRMB: null })] })
+  assert.equal(missingCost.status, 400)
+  assert.equal((await missingCost.json()).code, 'ready_cost_required')
+
+  const created = await saveOrder('POST', { lineName: 'pound', shippingStatus: 'ยังไม่ได้สั่ง', lines: [item({ fulfillment: 'ready', costRMB: 20 }), item({ fulfillment: 'preorder', costRMB: null })] })
+  assert.equal(created.status, 201)
+  const { orderId } = await created.json()
+  const shipped = await saveOrder('PUT', { id: orderId, lineName: 'pound', shippingStatus: 'ส่งแล้ว', trackingNo: 'TH123', lines: [item({ fulfillment: 'ready', costRMB: 20 }), item({ fulfillment: 'preorder', costRMB: 35 })] })
+  assert.equal(shipped.status, 200)
+  assert.equal((await saveOrder('PUT', { id: orderId, lineName: 'pound', trackingNo: 'x'.repeat(121), lines: [item({})] })).status, 400)
+})
+
 test.after(() => {
   setDatabaseAdapterForTests(null)
   process.env.SWEETIE_ADMIN_USERNAME = previous.user

@@ -1,6 +1,10 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import {
   CalendarDays,
+  Clock3,
+  PackageCheck,
+  Truck,
+  Wallet,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -40,7 +44,7 @@ import { ChatInboxPage, ChatThreadPage, type ChatOrderRef } from './ChatPage'
 import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge } from './ui/components'
 import { Dropdown } from './ui/Dropdown'
 import { useDialogAccessibility } from './ui/hooks'
-import { orderMatchesStatus, paymentBadgeClass, paymentStatusLabel, shippingBadgeClass, shippingStatusLabel, statusFilterEmoji, statusFilterLabel, STATUS_FILTERS } from './ui/status'
+import { orderMatchesStatus, paymentStatusLabel, SHIPPING_STATUSES, shippingStatusLabel, statusFilterEmoji, statusFilterLabel, STATUS_FILTERS } from './ui/status'
 
 const AnalyticsChart = lazy(() => import('./AnalyticsChart'))
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
@@ -79,6 +83,7 @@ type DraftLine = {
   unitPrice?: number
   /** Stock product this item was picked from; saving the order takes it out of stock. */
   productId?: string
+  fulfillment: 'ready' | 'preorder'
 }
 
 type OrderDraft = {
@@ -91,6 +96,7 @@ type OrderDraft = {
   campaignDiscount: string
   paymentStatus: string
   shippingStatus: string
+  trackingNo: string
   lines: DraftLine[]
 }
 
@@ -697,17 +703,7 @@ function HomePage({
   })
   const visibleSheets = sheetRows
     .filter(({ sheet }) => sheetTitle(sheet, t).toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-    .filter(({ orders }) => statusFilter === 'all' || orders.some((order) => {
-      if (statusFilter === 'paid') return order.paymentStatus === 'จ่ายเต็ม'
-      if (statusFilter === 'unpaid') return order.paymentStatus === 'ยังไม่ได้ชำระ'
-      if (statusFilter === 'deposit') return order.paymentStatus === 'มัดจำ'
-      if (statusFilter === 'shipped') return order.shippingStatus === 'ส่งแล้ว'
-      if (statusFilter === 'not-ordered') return order.shippingStatus === 'ยังไม่ได้สั่ง'
-      if (statusFilter === 'ordered') return order.shippingStatus === 'สั่งแล้ว'
-      if (statusFilter === 'inbound') return order.shippingStatus === 'รอเข้าไทย'
-      if (statusFilter === 'unlisted') return !order.paymentStatus && !order.shippingStatus
-      return true
-    }))
+    .filter(({ orders }) => statusFilter === 'all' || orders.some((order) => orderMatchesStatus(order, statusFilter)))
     .sort((a, b) => {
       if (sortBy === 'sales-desc') return sheetTotal(b.orders) - sheetTotal(a.orders)
       if (sortBy === 'sales-asc') return sheetTotal(a.orders) - sheetTotal(b.orders)
@@ -871,14 +867,14 @@ function getDefaultDay(_sheet: SheetDefinition) {
 function emptyDraftLine(): DraftLine {
   return {
     itemName: '', quantity: '1', salePrice: '', bankAmount: '', depositAmount: '', image: '', images: [],
-    imageName: '', imageIsNew: false, attributes: [], costRMB: '',
+    imageName: '', imageIsNew: false, attributes: [], costRMB: '', fulfillment: 'preorder',
   }
 }
 
 function emptyDraft(sheet: SheetDefinition, exchangeRate: number): OrderDraft {
   return {
     lineName: '', lineUserId: '', customerName: '', day: getDefaultDay(sheet), exchangeRate: String(exchangeRate),
-    isCampaign: false, campaignDiscount: '', paymentStatus: '', shippingStatus: '', lines: [emptyDraftLine()],
+    isCampaign: false, campaignDiscount: '', paymentStatus: '', shippingStatus: '', trackingNo: '', lines: [emptyDraftLine()],
   }
 }
 
@@ -906,6 +902,7 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
     campaignDiscount: order.campaignDiscount ? String(order.campaignDiscount) : '',
     paymentStatus: order.paymentStatus,
     shippingStatus: order.shippingStatus,
+    trackingNo: order.trackingNo ?? '',
     lines: order.lines.map((line) => ({
       itemName: line.itemName,
       quantity: String(line.quantity || 1),
@@ -924,6 +921,7 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
       originalCostRMB: line.costRMB,
       originalExchangeRate: order.exchangeRate ?? defaultExchangeRate,
       productId: line.productId,
+      fulfillment: line.fulfillment === 'ready' ? 'ready' : 'preorder',
     })),
   }
 }
@@ -1011,6 +1009,7 @@ function CreateOrderDialog({
         imageIsNew: false,
         unitPrice: product.price,
         productId: product.id,
+        fulfillment: 'ready',
         salePrice: String(product.price * (Number(line.quantity) || 1)),
         costRMB: product.costRMB == null ? line.costRMB : String(product.costRMB),
       } : line),
@@ -1164,7 +1163,7 @@ function CreateOrderDialog({
           <div className="form-section-heading"><h3>{t('detail.items')}</h3>{imageChoices.length > 0 && <span>{t('createOrder.monthOnlyImages', { month: sheetTitle(sheet, t) })}</span>}</div>
 
           {draft.lines.map((line, index) => {
-            const costRequired = line.originalSalePrice === undefined
+            const costRequired = line.fulfillment === 'ready'
             const price = Number(line.salePrice) || 0
             const paid = Number(line.bankAmount) || 0
             const costRMB = Number(line.costRMB) || 0
@@ -1207,6 +1206,14 @@ function CreateOrderDialog({
                     {filteredImages.length === 0 && <span className="picker-empty">{t('createOrder.noMonthImages')}</span>}
                   </div>
                 </div>}
+                <div className="fulfillment-toggle" role="radiogroup" aria-label={t('fulfillment.label')}>
+                  {(['ready', 'preorder'] as const).map((value) => (
+                    <button type="button" role="radio" key={value} aria-checked={line.fulfillment === value} className={line.fulfillment === value ? `active ${value}` : ''} disabled={Boolean(line.productId) && value === 'preorder'} onClick={() => setDraft((current) => ({ ...current, lines: current.lines.map((item, lineIndex) => lineIndex === index ? { ...item, fulfillment: value } : item) }))}>
+                      {value === 'ready' ? <Package size={15} /> : <Clock3 size={15} />}{t(`fulfillment.${value}`)}
+                    </button>
+                  ))}
+                </div>
+                <small className="image-source-hint">{t(line.productId ? 'fulfillment.fromStockHint' : line.fulfillment === 'ready' ? 'fulfillment.readyHint' : 'fulfillment.preorderHint')}</small>
                 <div className="draft-item-main">
                   <div className="draft-item-photo"><ProductImage src={line.image} alt={line.itemName || t('createOrder.selectedImage')} /></div>
                   <div className="draft-item-fields">
@@ -1238,7 +1245,8 @@ function CreateOrderDialog({
           <div className="form-section-heading"><h3>{t('createOrder.fulfillmentPayment')}</h3><span>{t('createOrder.statusHint')}</span></div>
           <div className="form-grid two-columns">
             <label>{t('createOrder.paymentStatus')}<Dropdown className="field-trigger" value={draft.paymentStatus} onChange={(event) => updateField('paymentStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้ชำระ">{t('detail.paymentUnpaid')}</option><option value="จ่ายเต็ม">{t('detail.paymentFull')}</option><option value="มัดจำ">{t('detail.paymentDeposit')}</option></Dropdown></label>
-            <label>{t('createOrder.shippingStatus')}<Dropdown className="field-trigger" value={draft.shippingStatus} onChange={(event) => updateField('shippingStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้สั่ง">{t('detail.shippingNotOrdered')}</option><option value="สั่งแล้ว">{t('detail.shippingOrdered')}</option><option value="รอเข้าไทย">{t('detail.shippingInbound')}</option><option value="ส่งแล้ว">{t('detail.shippingSent')}</option></Dropdown></label>
+            <label>{t('createOrder.shippingStatus')}<Dropdown className="field-trigger" value={draft.shippingStatus} onChange={(event) => updateField('shippingStatus', event.target.value)}><option value="">{t('detail.notSet')}</option>{SHIPPING_STATUSES.map((status) => <option key={status} value={status}>{shippingStatusLabel(status, t)}</option>)}</Dropdown></label>
+            {draft.shippingStatus === 'ส่งแล้ว' && <label>{t('progress.trackingNo')}<input value={draft.trackingNo} maxLength={120} onChange={(event) => updateField('trackingNo', event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>}
           </div>
 
           <section className="campaign-form-card">
@@ -1522,6 +1530,103 @@ function SheetOrdersPage({
   )
 }
 
+const PURCHASED_STATUSES = ['สั่งแล้ว', 'รอเข้าไทย', 'ถึงไทยแล้ว', 'ส่งแล้ว']
+const ARRIVED_STATUSES = ['ถึงไทยแล้ว', 'ส่งแล้ว']
+
+/**
+ * The order's steps, ticked one by one: paid, then (preorder items only) bought and arrived in Thailand, then shipped
+ * with a tracking number. Buying asks for the preorder items' cost and the exchange rate used.
+ */
+function OrderProgress({ order, exchangeRate, saving, onUpdate }: { order: SheetOrder; exchangeRate: number; saving: boolean; onUpdate: (change: (draft: OrderDraft) => OrderDraft) => Promise<boolean> }) {
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage ?? 'th'
+  const [purchaseOpen, setPurchaseOpen] = useState(false)
+  const [shipOpen, setShipOpen] = useState(false)
+  const [tracking, setTracking] = useState(order.trackingNo ?? '')
+  const [rate, setRate] = useState(String(order.exchangeRate ?? exchangeRate))
+  const [costs, setCosts] = useState<string[]>(() => order.lines.map((line) => line.costRMB == null ? '' : String(line.costRMB)))
+  const hasPreorder = order.lines.some((line) => line.fulfillment !== 'ready')
+  const status = order.shippingStatus
+  const paid = order.paymentStatus === 'จ่ายเต็ม'
+  const purchased = PURCHASED_STATUSES.includes(status)
+  const arrived = ARRIVED_STATUSES.includes(status)
+  const shipped = status === 'ส่งแล้ว'
+  const preorderIndexes = order.lines.map((line, index) => line.fulfillment !== 'ready' ? index : -1).filter((index) => index >= 0)
+  const purchaseReady = preorderIndexes.every((index) => costs[index]?.trim() !== '') && Number(rate) > 0
+  const beforeShipped = hasPreorder ? 'ถึงไทยแล้ว' : 'รอส่ง'
+
+  const setShipping = (shippingStatus: string, trackingNo = '') => onUpdate((draft) => ({ ...draft, shippingStatus, trackingNo }))
+  const confirmPurchase = async () => {
+    if (!purchaseReady) return
+    const saved = await onUpdate((draft) => ({
+      ...draft,
+      exchangeRate: rate,
+      shippingStatus: 'สั่งแล้ว',
+      lines: draft.lines.map((line, index) => line.fulfillment === 'ready' ? line : { ...line, costRMB: costs[index] ?? '' }),
+    }))
+    if (saved) setPurchaseOpen(false)
+  }
+  const confirmShipped = async () => {
+    if (!tracking.trim()) return
+    if (await setShipping('ส่งแล้ว', tracking.trim())) setShipOpen(false)
+  }
+
+  const steps = [
+    { key: 'created', icon: <Check size={16} />, title: t('progress.created'), done: true, current: false, body: null },
+    {
+      key: 'paid', icon: <Wallet size={16} />, title: t('progress.paid'), done: paid, current: !paid,
+      body: <label className="progress-check"><input type="checkbox" checked={paid} disabled={saving} onChange={(event) => void onUpdate((draft) => ({ ...draft, paymentStatus: event.target.checked ? 'จ่ายเต็ม' : '' }))} />{paid ? t('progress.paidDone') : <>{t('progress.markPaid')} <StatusBadge type="payment" status={order.paymentStatus} /></>}</label>,
+    },
+    ...(hasPreorder ? [{
+      key: 'purchased', icon: <ShoppingBag size={16} />, title: t('progress.purchased'), done: purchased, current: !purchased,
+      body: purchased
+        ? <span className="progress-note">{t('progress.purchasedNote', { rate: formatMoney(order.exchangeRate ?? exchangeRate, language) })}{!arrived && <button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping('ยังไม่ได้สั่ง')}>{t('progress.undo')}</button>}</span>
+        : purchaseOpen
+          ? <div className="progress-form">
+            <p>{t('progress.costIntro')}</p>
+            {preorderIndexes.map((index) => <label key={index}><span className="field-label">{order.lines[index].itemName} × {order.lines[index].quantity} · {t('createOrder.costRMB')}</span><NumericInput minValue={0} value={costs[index] ?? ''} onValueChange={(value) => setCosts((current) => current.map((cost, costIndex) => costIndex === index ? value : cost))} required /></label>)}
+            <label><span className="field-label">{t('createOrder.exchangeRate')}</span><NumericInput minValue={0} value={rate} onValueChange={setRate} required /></label>
+            <div className="progress-actions"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setPurchaseOpen(false)}>{t('createOrder.cancel')}</button><button type="button" className="btn btn-primary btn-sm" disabled={!purchaseReady || saving} onClick={() => void confirmPurchase()}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}{t('progress.confirmPurchased')}</button></div>
+          </div>
+          : <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => setPurchaseOpen(true)}>{t('progress.markPurchased')}</button>,
+    }, {
+      key: 'arrived', icon: <PackageCheck size={16} />, title: t('progress.arrived'), done: arrived, current: purchased && !arrived,
+      body: arrived
+        ? !shipped && <span className="progress-note"><button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping('สั่งแล้ว')}>{t('progress.undo')}</button></span>
+        : <button type="button" className="btn btn-primary btn-sm" disabled={!purchased || saving} onClick={() => void setShipping('ถึงไทยแล้ว')}>{t('progress.markArrived')}</button>,
+    }] : []),
+    {
+      key: 'shipped', icon: <Truck size={16} />, title: t('progress.shipped'), done: shipped, current: (hasPreorder ? arrived : true) && !shipped,
+      body: shipped
+        ? <span className="progress-note">{t('progress.trackingNo')}: <strong className="tracking-no">{order.trackingNo || '—'}</strong>{order.trackingNo && <button type="button" className="progress-undo" onClick={() => void navigator.clipboard?.writeText(order.trackingNo ?? '')}>{t('progress.copy')}</button>}<button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping(beforeShipped)}>{t('progress.undo')}</button></span>
+        : shipOpen
+          ? <div className="progress-form">
+            <label><span className="field-label">{t('progress.trackingNo')} <span className="required-star">*</span></span><input value={tracking} maxLength={120} autoFocus onChange={(event) => setTracking(event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>
+            <div className="progress-actions"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setShipOpen(false)}>{t('createOrder.cancel')}</button><button type="button" className="btn btn-primary btn-sm" disabled={!tracking.trim() || saving} onClick={() => void confirmShipped()}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}{t('progress.confirmShipped')}</button></div>
+          </div>
+          : <button type="button" className="btn btn-primary btn-sm" disabled={(hasPreorder && !arrived) || saving} onClick={() => setShipOpen(true)}>{t('progress.markShipped')}</button>,
+    },
+  ]
+
+  return (
+    <section className="order-progress" aria-label={t('progress.title')}>
+      <div className="order-progress-head">
+        <strong>{t('progress.title')}</strong>
+        <span className={`fulfillment-tag ${hasPreorder ? 'preorder' : 'ready'}`}>{t(hasPreorder ? 'fulfillment.preorder' : 'fulfillment.ready')}</span>
+        {saving && <LoaderCircle size={14} className="animate-spin" />}
+      </div>
+      <ol>
+        {steps.map((step) => (
+          <li key={step.key} className={`${step.done ? 'done' : ''}${step.current ? ' current' : ''}`}>
+            <span className="order-progress-dot" aria-hidden="true">{step.done ? <Check size={14} /> : step.icon}</span>
+            <div className="order-progress-body"><span className="order-progress-title">{step.title}</span>{step.body}</div>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
 function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
@@ -1554,14 +1659,16 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
     setEditNotice(message)
     window.setTimeout(() => setEditNotice(''), 2500)
   }
-  const saveStatus = async (key: 'paymentStatus' | 'shippingStatus', value: string) => {
-    if (savingStatus) return
+  const updateOrder = async (change: (draft: OrderDraft) => OrderDraft) => {
+    if (savingStatus) return false
     setSavingStatus(true)
     try {
-      await onSaveOrder(sheet.id, { ...draftFromOrder(order, exchangeRate, sheet), [key]: value }, order)
+      await onSaveOrder(sheet.id, change(draftFromOrder(order, exchangeRate, sheet)), order)
       showEditNotice(t('orders.editSaved'))
-    } catch {
-      showEditNotice(t('createOrder.saveError'))
+      return true
+    } catch (error) {
+      showEditNotice(error instanceof Error && error.message ? error.message : t('createOrder.saveError'))
+      return false
     } finally {
       setSavingStatus(false)
     }
@@ -1610,11 +1717,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
           <Sparkle size={34} />
           <h1 className="detail-name display">{order.customerName || order.lineName}</h1>
           <p className="detail-lead">{order.lineName || t('detail.notSet')} · {formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}{order.sheetRow > 0 && ` · #${order.sheetRow}`}</p>
-          <div className="detail-status-grid" aria-label={t('details.status')}>
-            <label>{t('createOrder.paymentStatus')}<Dropdown disabled={savingStatus} variant="status" className={`detail-status-select payment-${paymentBadgeClass(order.paymentStatus)}`} value={order.paymentStatus} onChange={(event) => saveStatus('paymentStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้ชำระ">{t('detail.paymentUnpaid')}</option><option value="มัดจำ">{t('detail.paymentDeposit')}</option><option value="จ่ายเต็ม">{t('detail.paymentFull')}</option></Dropdown></label>
-            <label>{t('createOrder.shippingStatus')}<Dropdown disabled={savingStatus} variant="status" className={`detail-status-select shipping-${shippingBadgeClass(order.shippingStatus)}`} value={order.shippingStatus} onChange={(event) => saveStatus('shippingStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้สั่ง">{t('detail.shippingNotOrdered')}</option><option value="สั่งแล้ว">{t('detail.shippingOrdered')}</option><option value="รอเข้าไทย">{t('detail.shippingInbound')}</option><option value="ส่งแล้ว">{t('detail.shippingSent')}</option></Dropdown></label>
-          </div>
-          <p className="detail-status-note">{savingStatus && <LoaderCircle size={13} className="animate-spin" />}{savingStatus ? t('details.saving') : t('details.statusHint')}</p>
+          <OrderProgress order={order} exchangeRate={exchangeRate} saving={savingStatus} onUpdate={updateOrder} />
           <button type="button" className="cta" onClick={() => setEditOpen(true)}><Pencil size={19} /> {t('orders.edit')}</button>
         </div>
 
@@ -2551,6 +2654,7 @@ function App() {
         images: line.images.length ? line.images : line.image ? [line.image] : [],
         attributes: line.attributes,
         productId: line.productId,
+        fulfillment: line.fulfillment,
       }
     })
     const grossSales = lines.reduce((sum, line) => sum + line.salePrice, 0)
@@ -2567,7 +2671,8 @@ function App() {
       lineUserId: draft.lineUserId.trim() || undefined,
       customerName: draft.customerName.trim(),
       paymentStatus: draft.paymentStatus || (bankTotal >= totalSales && totalSales > 0 ? 'จ่ายเต็ม' : bankTotal > 0 ? 'มัดจำ' : 'ยังไม่ได้ชำระ'),
-      shippingStatus: draft.shippingStatus,
+      shippingStatus: draft.shippingStatus || (originalOrder ? '' : lines.some((line) => line.fulfillment !== 'ready') ? 'ยังไม่ได้สั่ง' : 'รอส่ง'),
+      trackingNo: draft.trackingNo.trim(),
       lines,
       totalSales,
       grossSales,
@@ -2598,6 +2703,7 @@ function App() {
       body: JSON.stringify({ gid: targetSheet.gid, order }),
     })
     const result = await response.json().catch(() => ({})) as { error?: string; code?: string; products?: { name: string; stock: number }[]; orderId?: string; rowNumbers?: number[] }
+    if (result.code === 'ready_cost_required') throw new Error(i18n.t('fulfillment.readyHint'))
     if (result.code === 'insufficient_stock') {
       throw new Error(i18n.t('createOrder.insufficientStock', { items: (result.products ?? []).map((product) => i18n.t('createOrder.stockLeft', { name: product.name, count: product.stock })).join(', ') }))
     }

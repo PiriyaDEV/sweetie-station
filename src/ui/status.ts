@@ -2,7 +2,8 @@
 type Translate = (key: string) => string
 
 export const PAYMENT_STATUSES = ['ยังไม่ได้ชำระ', 'มัดจำ', 'จ่ายเต็ม'] as const
-export const SHIPPING_STATUSES = ['ยังไม่ได้สั่ง', 'สั่งแล้ว', 'รอเข้าไทย', 'ส่งแล้ว'] as const
+// Preorder: ยังไม่ได้สั่ง → สั่งแล้ว → ถึงไทยแล้ว → ส่งแล้ว. Ready to ship: รอส่ง → ส่งแล้ว. รอเข้าไทย is kept for older orders.
+export const SHIPPING_STATUSES = ['ยังไม่ได้สั่ง', 'สั่งแล้ว', 'รอเข้าไทย', 'ถึงไทยแล้ว', 'รอส่ง', 'ส่งแล้ว'] as const
 
 export function paymentStatusLabel(status: string, t: Translate) {
   if (status === 'ยังไม่ได้ชำระ') return t('detail.paymentUnpaid')
@@ -15,6 +16,8 @@ export function shippingStatusLabel(status: string, t: Translate) {
   if (status === 'ยังไม่ได้สั่ง') return t('detail.shippingNotOrdered')
   if (status === 'สั่งแล้ว') return t('detail.shippingOrdered')
   if (status === 'รอเข้าไทย') return t('detail.shippingInbound')
+  if (status === 'ถึงไทยแล้ว') return t('detail.shippingArrived')
+  if (status === 'รอส่ง') return t('detail.shippingReady')
   if (status === 'ส่งแล้ว') return t('detail.shippingSent')
   return status || t('detail.notSet')
 }
@@ -31,11 +34,13 @@ export function shippingBadgeClass(status: string) {
   if (status === 'สั่งแล้ว') return 'ordered'
   if (status === 'ส่งแล้ว') return 'shipped'
   if (status === 'รอเข้าไทย') return 'inbound'
+  if (status === 'ถึงไทยแล้ว') return 'arrived'
+  if (status === 'รอส่ง') return 'ready'
   return 'neutral'
 }
 
 // Filter keys used by the Home, Orders and Analytics status filters.
-export const STATUS_FILTERS = ['all', 'unpaid', 'deposit', 'paid', 'not-ordered', 'ordered', 'inbound', 'shipped', 'unlisted'] as const
+export const STATUS_FILTERS = ['all', 'unpaid', 'deposit', 'paid', 'not-ordered', 'ordered', 'arrived', 'ready', 'shipped', 'unlisted'] as const
 
 export function statusFilterEmoji(filter: string) {
   const emojis: Record<string, string> = {
@@ -47,6 +52,8 @@ export function statusFilterEmoji(filter: string) {
     'not-ordered': '⏳',
     ordered: '🛍️',
     inbound: '🚢',
+    arrived: '🏠',
+    ready: '📮',
     unlisted: '❔',
   }
   return emojis[filter] ?? '📋'
@@ -62,6 +69,8 @@ export function statusFilterLabel(filter: string, t: Translate) {
     'not-ordered': 'detail.shippingNotOrdered',
     ordered: 'detail.shippingOrdered',
     inbound: 'detail.shippingInbound',
+    arrived: 'detail.shippingArrived',
+    ready: 'detail.shippingReady',
     unlisted: 'filters.unlisted',
   }
   return t(keys[filter] ?? filter)
@@ -75,6 +84,8 @@ export function orderMatchesStatus(order: { paymentStatus: string; shippingStatu
   if (filter === 'not-ordered') return order.shippingStatus === 'ยังไม่ได้สั่ง'
   if (filter === 'ordered') return order.shippingStatus === 'สั่งแล้ว'
   if (filter === 'inbound') return order.shippingStatus === 'รอเข้าไทย'
+  if (filter === 'arrived') return order.shippingStatus === 'ถึงไทยแล้ว'
+  if (filter === 'ready') return order.shippingStatus === 'รอส่ง'
   if (filter === 'unlisted') return !order.paymentStatus && !order.shippingStatus
   return true
 }

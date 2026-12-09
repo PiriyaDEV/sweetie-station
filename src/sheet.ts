@@ -26,6 +26,8 @@ export type SheetOrderLine = {
   costTHB?: number | null
   /** Set when the item was picked from stock; saving the order adjusts that product's stock. */
   productId?: string
+  /** Ready to ship (cost known now) or a preorder (cost added once bought). Missing means preorder. */
+  fulfillment?: 'ready' | 'preorder'
   images: string[]
   attributes: SheetLineAttribute[]
 }
@@ -39,6 +41,8 @@ export type SheetOrder = {
   customerName: string
   paymentStatus: string
   shippingStatus: string
+  /** Parcel tracking number, set when the order is shipped. */
+  trackingNo?: string
   lines: SheetOrderLine[]
   totalSales: number
   grossSales?: number

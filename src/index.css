@@ -1316,3 +1316,43 @@ html, body, #root { background: #fff !important; }
 .chat-peek-body { flex: 1; min-height: 140px; overflow-y: auto; overscroll-behavior: contain; padding: 12px; background: var(--mist); }
 .chat-peek-loading { display: grid; place-items: center; min-height: 140px; color: var(--muted); }
 .chat-peek-actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px) / 2); }
+
+/* Ready to ship / preorder item type */
+.fulfillment-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 10px; padding: 4px; border-radius: 999px; background: var(--mist); }
+.fulfillment-toggle button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; border: 0; border-radius: 999px; background: none; color: var(--muted); font-size: 13.5px; font-weight: 700; }
+.fulfillment-toggle button.active { background: #fff; color: var(--ink); box-shadow: 0 1px 4px rgb(74 58 46 / 12%); }
+.fulfillment-toggle button.active.ready { color: #1f7a4d; }
+.fulfillment-toggle button.active.preorder { color: var(--pink-ink, #b8486f); }
+.fulfillment-toggle button:disabled { opacity: .45; }
+.fulfillment-tag { border-radius: 999px; padding: 2px 10px; font-size: 12px; font-weight: 700; }
+.fulfillment-tag.ready { background: #e3f5ea; color: #1f7a4d; }
+.fulfillment-tag.preorder { background: #fde7ef; color: #b8486f; }
+.status-badge.arrived { background: #e3f5ea; color: #1f7a4d; }
+.status-badge.ready { background: #fff1d6; color: #8a5a00; }
+
+/* Order steps */
+.order-progress { margin: 14px 0 6px; padding: 14px; border-radius: 22px; background: var(--mist); text-align: left; }
+.order-progress-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.order-progress-head strong { flex: 1; font-size: 15px; }
+.order-progress ol { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.order-progress li { position: relative; display: flex; gap: 12px; padding-bottom: 14px; }
+.order-progress li:last-child { padding-bottom: 0; }
+.order-progress li:not(:last-child)::before { content: ''; position: absolute; top: 28px; bottom: 2px; left: 13px; width: 2px; background: #e9dfe3; }
+.order-progress li.done:not(:last-child)::before { background: #8fd1ab; }
+.order-progress-dot { position: relative; z-index: 1; display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #fff; color: var(--muted); box-shadow: inset 0 0 0 2px #e9dfe3; }
+.order-progress li.done .order-progress-dot { background: #2f9e64; color: #fff; box-shadow: none; }
+.order-progress li.current .order-progress-dot { color: var(--pink-ink, #b8486f); box-shadow: inset 0 0 0 2px currentColor; }
+.order-progress-body { display: grid; flex: 1; gap: 6px; min-width: 0; padding-top: 4px; }
+.order-progress-title { font-size: 14px; font-weight: 700; }
+.order-progress li:not(.done):not(.current) .order-progress-title { color: var(--muted); }
+.order-progress-body > .btn { justify-self: start; }
+.progress-check { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.progress-check input { width: 20px; height: 20px; accent-color: #2f9e64; }
+.progress-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.tracking-no { color: var(--ink); font-family: ui-monospace, monospace; letter-spacing: .02em; }
+.progress-undo { border: 0; padding: 0; background: none; color: var(--pink-ink, #b8486f); font-size: 12.5px; font-weight: 700; text-decoration: underline; }
+.progress-form { display: grid; gap: 10px; padding: 12px; border-radius: 16px; background: #fff; }
+.progress-form p { margin: 0; color: var(--muted); font-size: 13px; }
+.progress-form label { display: grid; gap: 4px; }
+.progress-form input { min-height: 42px; border: 0; border-radius: 12px; padding: 0 12px; background: var(--mist); }
+.progress-actions { display: flex; justify-content: flex-end; gap: 8px; }
