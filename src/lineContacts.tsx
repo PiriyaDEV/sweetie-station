@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import sweetieAvatar from './assets/sweetie-avatar.webp'
 
 /** Compare LINE names ignoring case, spaces, emoji and punctuation ("Pound 🐻" matches "pound"). */
-function normalizeLineName(name: string) {
+export function normalizeLineName(name: string) {
   return name.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '')
 }
 
@@ -60,11 +60,13 @@ export function LineAvatar({ lineName, lineUserId = '' }: { lineName: string; li
   return <img src={sweetieAvatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
 }
 
-export function LineNameField({ id, value, onChange, onPick, placeholder, newLabel }: {
+export function LineNameField({ id, value, onChange, onPick, onPickNew, placeholder, newLabel }: {
   id: string
   value: string
   onChange: (value: string) => void
   onPick: (contact: LineContact) => void
+  /** Called when the admin chooses to use the typed name as a new account. */
+  onPickNew?: (name: string) => void
   placeholder: string
   newLabel: (name: string) => string
 }) {
@@ -116,7 +118,7 @@ export function LineNameField({ id, value, onChange, onPick, placeholder, newLab
           ))}
           {showNew && (
             <li>
-              <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => setOpen(false)}>
+              <button type="button" onMouseDown={(event) => event.preventDefault()} onClick={() => { onPickNew?.(value.trim()); setOpen(false) }}>
                 <span className="line-picker-avatar"><Plus size={16} /></span>
                 <span className="line-picker-name">{newLabel(value.trim())}</span>
               </button>

@@ -1,8 +1,9 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { BarChart3, ChevronLeft, ClipboardList, Home, ImagePlus, Settings, X } from 'lucide-react'
+import { BarChart3, ChevronLeft, ClipboardList, Home, ImagePlus, MessageCircle, Package, Settings, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import sweetieLogo from '../assets/sweetie-logo.webp'
+import { useChat } from '../chat'
 import { useDialogAccessibility } from './hooks'
 import { paymentBadgeClass, paymentStatusLabel, shippingBadgeClass, shippingStatusLabel } from './status'
 
@@ -88,10 +89,15 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const isAnalytics = location.pathname === '/admin/analytics'
   const isSettings = location.pathname === '/admin/settings'
   const isImage = location.pathname === '/admin/image'
+  const isChat = location.pathname === '/admin/chat' || location.pathname.startsWith('/admin/chat/')
+  const isStock = location.pathname === '/admin/stock'
+  const { totalUnread } = useChat()
   const isOrders = location.pathname === '/admin/orders' || location.pathname.startsWith('/admin/sheets/')
   const items = [
     { key: 'home', path: '/admin/home', active: isHome, icon: <Home size={23} fill={isHome ? 'currentColor' : 'none'} /> },
     { key: 'orders', path: '/admin/orders', active: isOrders, icon: <ClipboardList size={23} /> },
+    { key: 'stock', path: '/admin/stock', active: isStock, icon: <Package size={23} /> },
+    { key: 'chat', path: '/admin/chat', active: isChat, icon: <MessageCircle size={23} fill={isChat ? 'currentColor' : 'none'} />, badge: totalUnread },
     { key: 'analytics', path: '/admin/analytics', active: isAnalytics, icon: <BarChart3 size={23} /> },
     { key: 'image', path: '/admin/image', active: isImage, icon: <ImagePlus size={23} /> },
     { key: 'settings', path: '/admin/settings', active: isSettings, icon: <Settings size={23} /> },
@@ -102,7 +108,7 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
       {desktop && <div className="sidebar-brand" aria-hidden="true"><img src={sweetieLogo} alt="" /><span className="display">Sweetie Station</span></div>}
       {items.map((item) => (
         <button key={item.key} type="button" className={`nav-item${item.active ? ' active' : ''}`} aria-current={item.active ? 'page' : undefined} onClick={() => navigate(item.path)}>
-          {item.icon}<span>{t(`nav.${item.key}`)}</span>
+          <span className="nav-icon">{item.icon}{'badge' in item && item.badge ? <span className="nav-badge" aria-label={t('chat.unreadCustomers', { count: item.badge })}>{item.badge > 99 ? '99+' : item.badge}</span> : null}</span><span>{t(`nav.${item.key}`)}</span>
         </button>
       ))}
     </nav>

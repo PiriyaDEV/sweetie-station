@@ -1,5 +1,5 @@
 import { getSessionSecret, hasValidSession, jsonResponse, sessionCookie, createSessionToken, sameOriginRequest } from '../lib/session.mjs'
-import { upsertOrder } from '../lib/database.mjs'
+import { InsufficientStockError, upsertOrder } from '../lib/database.mjs'
 
 const MAX_ORDER_BYTES = 5 * 1024 * 1024
 
@@ -37,6 +37,7 @@ export default async function handler(request) {
     const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)
   } catch (error) {
+    if (error instanceof InsufficientStockError) return jsonResponse(409, { error: error.message, code: 'insufficient_stock', products: error.products }, headers)
     const message = error instanceof Error ? error.message : 'Could not save the order to Netlify Database.'
     const status = /not found|does not exist|too large|at least one/i.test(message) ? 400 : 500
     return jsonResponse(status, { error: message }, headers)

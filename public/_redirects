@@ -4,4 +4,7 @@
 /api/orders /.netlify/functions/orders 200!
 /api/line-contacts /.netlify/functions/line-contacts 200!
 /api/line-webhook /.netlify/functions/line-webhook 200!
+/api/line-chat /.netlify/functions/line-chat 200!
+/api/push /.netlify/functions/push 200!
+/api/products /.netlify/functions/products 200!
 /* /index.html 200

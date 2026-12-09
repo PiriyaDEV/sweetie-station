@@ -24,6 +24,8 @@ export type SheetOrderLine = {
   profitPercent: number | null
   costRMB?: number | null
   costTHB?: number | null
+  /** Set when the item was picked from stock; saving the order adjusts that product's stock. */
+  productId?: string
   images: string[]
   attributes: SheetLineAttribute[]
 }

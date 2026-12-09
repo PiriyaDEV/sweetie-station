@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import {
   CalendarDays,
   Check,
@@ -9,14 +9,13 @@ import {
   Eye,
   EyeOff,
   ImagePlus,
-  LayoutGrid,
   LayoutList,
   Languages,
   LoaderCircle,
   LogOut,
   Minus,
+  Package,
   Pencil,
-  Plane,
   Plus,
   Receipt,
   RefreshCw,
@@ -25,21 +24,25 @@ import {
   ShieldCheck,
   ShoppingBag,
   UserRound,
-  WalletCards,
   X,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import sweetieLogo from './assets/sweetie-logo.webp'
 import { LineAvatar, LineContactsProvider, LineNameField } from './lineContacts'
 import ImagePage from './ImagePage'
+import { imageToDataUrl } from './imageData'
+import { useProducts, type StockProduct } from './products'
+import { ProductsPage } from './ProductsPage'
+import { NotificationSettings } from './PushSettings'
+import { buildOrderSummaryMessage, ChatProvider, type ChatContact } from './chat'
+import { ChatInboxPage, ChatThreadPage, type ChatOrderRef } from './ChatPage'
 import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge } from './ui/components'
 import { Dropdown } from './ui/Dropdown'
 import { useDialogAccessibility } from './ui/hooks'
 import { orderMatchesStatus, paymentBadgeClass, paymentStatusLabel, shippingBadgeClass, shippingStatusLabel, statusFilterEmoji, statusFilterLabel, STATUS_FILTERS } from './ui/status'
 
 const AnalyticsChart = lazy(() => import('./AnalyticsChart'))
-const salesCategoryImage = new URL('./assets/0065ab6781eed4ec716c07294dbb3933.PNG', import.meta.url).href
-const haulCategoryImage = new URL('./assets/haul-category.png', import.meta.url).href
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
 import {
   fetchAllSheets,
@@ -72,6 +75,10 @@ type DraftLine = {
   costRMB: string
   originalCostRMB?: number | null
   originalExchangeRate?: number
+  /** Unit price of a product picked from stock; the sale total follows the quantity. */
+  unitPrice?: number
+  /** Stock product this item was picked from; saving the order takes it out of stock. */
+  productId?: string
 }
 
 type OrderDraft = {
@@ -95,6 +102,7 @@ const EXCHANGE_RATE_KEY = 'sweetie-cny-thb-rate-v1'
 const DEFAULT_CNY_TO_THB = 5.02
 const EMPTY_ORDERS: SheetOrder[] = []
 const HOME_SHEET_BATCH_SIZE = 1000
+const MONTH_KEYS = ['jan', 'feb', 'mar', 'apr', 'may', 'june', 'july', 'aug', 'sep', 'oct', 'nov', 'dec']
 const MONTH_INDEX: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, june: 5, july: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 }
 type ImageChoice = { url: string; label: string; itemName: string; salePrice: number }
 
@@ -334,12 +342,21 @@ function formatDateInputValue(date: Date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }
 
+const THAI_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม']
+const AUTO_SHEET_PREFIX = 'auto-'
+
+/** This month's sales sheet, before it exists in the database. It is created when its first order is saved. */
+function pendingMonthSheet(date = getCurrentDate()): SheetDefinition {
+  const monthKey = MONTH_KEYS[date.getMonth()]
+  return { id: `${AUTO_SHEET_PREFIX}${date.getFullYear()}-${monthKey}`, gid: '', titleKey: '', kind: 'sales', monthKey, year: date.getFullYear(), customName: `${THAI_MONTHS[date.getMonth()]} ${date.getFullYear()}` }
+}
+
 function getCurrentMonthSheet(dataBySheet: Record<string, SheetDataState>, sheets: SheetDefinition[] = SHEETS): SheetDefinition {
   const now = getCurrentDate()
-  const monthKey = ['jan', 'feb', 'mar', 'apr', 'may', 'june', 'july', 'aug', 'sep', 'oct', 'nov', 'dec'][now.getMonth()]
-  const thisMonth = sheets.find((sheet) => sheet.kind === 'sales' && sheet.monthKey === monthKey && sheet.year === now.getFullYear())
+  const monthKey = MONTH_KEYS[now.getMonth()]
+  const thisMonth = sheets.find((sheet) => sheet.monthKey === monthKey && sheet.year === now.getFullYear())
   if (thisMonth) return thisMonth
-  return [...sheets].filter((sheet) => sheet.kind === 'sales').sort((a, b) => a.year - b.year || MONTH_INDEX[a.monthKey] - MONTH_INDEX[b.monthKey]).reverse().find((sheet) => (dataBySheet[sheet.id]?.orders.length ?? 0) > 0) ?? sheets[0]
+  return [...sheets].sort((a, b) => a.year - b.year || MONTH_INDEX[a.monthKey] - MONTH_INDEX[b.monthKey]).reverse().find((sheet) => (dataBySheet[sheet.id]?.orders.length ?? 0) > 0) ?? pendingMonthSheet(now)
 }
 
 function sheetTitle(sheet: SheetDefinition, t: (key: string) => string) {
@@ -413,6 +430,7 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
               <option value="en">English</option>
               <option value="th">ไทย</option>
             </Dropdown>
+            <NotificationSettings />
           </section>
           <section className="settings-group">
             <h2 className="display">{t('settings.data')}</h2>
@@ -578,7 +596,7 @@ function CreateSheetDialog({ onClose, onCreate }: {
   const { t } = useTranslation()
   const now = getCurrentDate()
   const [name, setName] = useState('')
-  const [kind, setKind] = useState<SheetDefinition['kind']>('sales')
+  const kind: SheetDefinition['kind'] = 'sales'
   const [monthKey, setMonthKey] = useState(Object.keys(MONTH_INDEX)[now.getMonth()])
   const [year, setYear] = useState(String(now.getFullYear()))
   const [error, setError] = useState('')
@@ -620,16 +638,15 @@ function CreateSheetDialog({ onClose, onCreate }: {
         </header>
         <form className="order-form" onSubmit={submit}>
           <label><span className="field-label">{t('createSheet.name')} <span className="required-star">*</span></span><input value={name} onChange={(event) => { setName(event.target.value); setError('') }} required autoFocus placeholder={t('createSheet.namePlaceholder')} /></label>
-          <div className="form-grid two-columns">
-            <label>{t('filters.sheetType')}<Dropdown className="field-trigger" value={kind} onChange={(event) => setKind(event.target.value as SheetDefinition['kind'])}><option value="sales">{t('sheets.kind.sales')}</option><option value="haul">{t('sheets.kind.haul')}</option></Dropdown></label>
+          <div className="form-grid">
             <label>{t('createSheet.month')}<Dropdown className="field-trigger" value={monthKey} onChange={(event) => setMonthKey(event.target.value)}>{Object.keys(MONTH_INDEX).map((key) => <option key={key} value={key}>{t(`sheets.${key}`)}</option>)}</Dropdown></label>
           </div>
           <label className="year-field"><span className="field-label">{t('createSheet.year')} <span className="required-star">*</span></span><NumericInput integer minValue={2000} maxValue={2100} value={year} onValueChange={setYear} required /></label>
           <section className="create-sheet-preview" aria-live="polite">
-            <span className={`create-sheet-preview-thumb ${kind}`} aria-hidden="true">{kind === 'haul' ? <Plane size={26} /> : <ShoppingBag size={26} />}</span>
+            <span className={`create-sheet-preview-thumb ${kind}`} aria-hidden="true"><ShoppingBag size={26} /></span>
             <span>{t('createSheet.preview')}</span>
             <strong>{previewName}</strong>
-            <small>{t(`sheets.kind.${kind}`)} · {t(`sheets.${monthKey}`)} {year || now.getFullYear()}</small>
+            <small>{t(`sheets.${monthKey}`)} {year || now.getFullYear()}</small>
           </section>
           <p className="create-sheet-destination">{t('createSheet.destination')}</p>
           <p className="local-save-note">{t('createSheet.localOnly')}</p>
@@ -665,7 +682,6 @@ function HomePage({
   const navigate = useNavigate()
   const language = i18n.resolvedLanguage ?? 'en'
   const [query, setQuery] = useState('')
-  const [kindFilter, setKindFilter] = useState('all')
   const [statusFilter, setStatusFilter] = useState('all')
   const [sortBy, setSortBy] = useState('month')
   const [sheetControlsOpen, setSheetControlsOpen] = useState(false)
@@ -680,7 +696,6 @@ function HomePage({
     return { sheet, index, orders, error: dataBySheet[sheet.id]?.error, profit: getProfitSummary(orders, expenseTotal) }
   })
   const visibleSheets = sheetRows
-    .filter(({ sheet }) => kindFilter === 'all' || sheet.kind === kindFilter)
     .filter(({ sheet }) => sheetTitle(sheet, t).toLocaleLowerCase().includes(query.toLocaleLowerCase()))
     .filter(({ orders }) => statusFilter === 'all' || orders.some((order) => {
       if (statusFilter === 'paid') return order.paymentStatus === 'จ่ายเต็ม'
@@ -700,15 +715,9 @@ function HomePage({
       if (sortBy === 'name') return sheetTitle(a.sheet, t).localeCompare(sheetTitle(b.sheet, t))
       return a.index - b.index
     })
-  const activeFilterCount = [Boolean(query.trim()), kindFilter !== 'all', statusFilter !== 'all', sortBy !== 'month'].filter(Boolean).length
+  const activeFilterCount = [Boolean(query.trim()), statusFilter !== 'all', sortBy !== 'month'].filter(Boolean).length
 
   const currentSheetId = getCurrentMonthSheet(dataBySheet, sheets).id
-  const chips = [
-    { key: 'all', label: t('sheets.chips.all'), active: kindFilter === 'all' && statusFilter === 'all', icon: <LayoutGrid size={28} />, count: sheets.length, onSelect: () => { setKindFilter('all'); setStatusFilter('all') } },
-    { key: 'sales', label: t('sheets.chips.sales'), active: kindFilter === 'sales' && statusFilter === 'all', image: salesCategoryImage, onSelect: () => { setKindFilter('sales'); setStatusFilter('all') } },
-    { key: 'haul', label: t('sheets.chips.haul'), active: kindFilter === 'haul' && statusFilter === 'all', image: haulCategoryImage, onSelect: () => { setKindFilter('haul'); setStatusFilter('all') } },
-    { key: 'unpaid', label: t('sheets.chips.unpaid'), active: statusFilter === 'unpaid', icon: <WalletCards size={28} />, onSelect: () => { setKindFilter('all'); setStatusFilter('unpaid') } },
-  ]
   const sortOptions = [
     { value: 'month', label: t('filters.monthOrder') },
     { value: 'sales-desc', label: t('filters.salesHighShort') },
@@ -742,21 +751,9 @@ function HomePage({
               <Dropdown variant="pill" align="end" aria-label={t('filters.status')} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
                   {STATUS_FILTERS.map((filter) => <option key={filter} value={filter}>{statusFilterLabel(filter, t)}</option>)}
                 </Dropdown>
-              {activeFilterCount > 0 && <button type="button" className="pill" onClick={() => { setQuery(''); setKindFilter('all'); setStatusFilter('all'); setSortBy('month') }}>{t('filters.clear')}</button>}
+              {activeFilterCount > 0 && <button type="button" className="pill" onClick={() => { setQuery(''); setStatusFilter('all'); setSortBy('month') }}>{t('filters.clear')}</button>}
             </div>
           </div>}
-
-          <div className="chip-row" role="group" aria-label={t('filters.sheetType')}>
-            {chips.map((chip) => (
-              <button type="button" className={`chip${chip.active ? ' active' : ''}`} key={chip.key} aria-pressed={chip.active} onClick={chip.onSelect}>
-                <span className={`chip-media${chip.icon || !chip.image ? ' is-icon' : ''}`}>
-                  {chip.icon ?? (chip.image ? <img src={chip.image} alt="" loading="lazy" /> : <CalendarDays size={26} />)}
-                  {chip.count !== undefined && <span className="chip-count">{chip.count}</span>}
-                </span>
-                <span className="chip-label">{chip.label}</span>
-              </button>
-            ))}
-          </div>
 
           <div className="section-head">
             <h2 className="display">{t('sheets.chooseMonth')}</h2>
@@ -785,11 +782,10 @@ function HomePage({
                   aria-label={`${sheetTitle(sheet, t)} · ${orders.length} ${t('orders.orders')}`}
                   aria-busy={isSheetIncomplete}
                 >
-                  <span className={`product-media ${sheet.kind}`}>
+                  <span className="product-media sales">
                     <span className={`product-collage count-${Math.max(1, images.length)}`} aria-hidden="true">{images.length > 0 ? images.map((image, index) => <ProductImage key={`${sheet.id}-${index}`} src={image} alt="" />) : <ProductImage alt="" />}</span>
-                    {sheet.kind === 'haul' && <span className="product-tag haul">{t(`sheets.kind.${sheet.kind}`)}</span>}
                     {sheet.id === currentSheetId && <span title={t('sheets.current')}><Sparkle size={26} /></span>}
-                    <span className="product-fab" aria-hidden="true">{sheet.kind === 'haul' ? <Plane size={19} /> : <ShoppingBag size={19} />}</span>
+                    <span className="product-fab" aria-hidden="true"><ShoppingBag size={19} /></span>
                   </span>
                   <span className="product-title display">{sheetTitle(sheet, t)}</span>
                   <span className="product-meta">
@@ -803,7 +799,7 @@ function HomePage({
                 </button>
               )
             })}
-            {visibleSheets.length === 0 && <p className="sheet-message">{t('sheets.noMatch')}</p>}
+            {visibleSheets.length === 0 && <p className="sheet-message">{t(sheets.length === 0 ? 'sheets.empty' : 'sheets.noMatch')}</p>}
           </div>}
         </div>
         <div className="action-dock">
@@ -927,42 +923,19 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
       costRMB: line.costRMB == null ? '' : String(line.costRMB),
       originalCostRMB: line.costRMB,
       originalExchangeRate: order.exchangeRate ?? defaultExchangeRate,
+      productId: line.productId,
     })),
   }
-}
-
-async function imageToDataUrl(file: File) {
-  const bitmap = await createImageBitmap(file)
-  const canvas = document.createElement('canvas')
-  let maxDimension = 720
-  let quality = 0.76
-  try {
-    for (let attempt = 0; attempt < 12; attempt += 1) {
-      const scale = Math.min(1, maxDimension / Math.max(bitmap.width, bitmap.height))
-      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-      const context = canvas.getContext('2d')
-      if (!context) throw new Error('Image processing is unavailable.')
-      context.clearRect(0, 0, canvas.width, canvas.height)
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-      const dataUrl = canvas.toDataURL('image/webp', quality)
-      if (dataUrl.length <= 44_000) return dataUrl
-      if (quality > 0.46) quality = Math.max(0.46, quality - 0.1)
-      else {
-        maxDimension = Math.max(96, Math.floor(maxDimension * 0.78))
-        quality = 0.72
-      }
-    }
-  } finally {
-    bitmap.close()
-  }
-  throw new Error('This image cannot be compressed enough to save in the app database.')
 }
 
 function CreateOrderDialog({
   sheet,
   imageChoices,
   initialOrder,
+  prefill,
+  sheetOptions,
+  onSheetChange,
+  reviewExtra,
   defaultExchangeRate,
   onExchangeRateChange,
   onClose,
@@ -971,6 +944,13 @@ function CreateOrderDialog({
   sheet: SheetDefinition
   imageChoices: ImageChoice[]
   initialOrder?: SheetOrder
+  /** Starting values for a new order, such as the customer of a chat. */
+  prefill?: Partial<Pick<OrderDraft, 'lineName' | 'lineUserId' | 'customerName'>>
+  /** When given, the admin can choose which sheet the new order goes to. */
+  sheetOptions?: SheetDefinition[]
+  onSheetChange?: (sheetId: string) => void
+  /** Extra controls shown in the review step. */
+  reviewExtra?: ReactNode
   defaultExchangeRate: number
   onExchangeRateChange: (value: number) => void
   onClose: () => void
@@ -978,10 +958,17 @@ function CreateOrderDialog({
 }) {
   const { t, i18n } = useTranslation()
   const language = i18n.resolvedLanguage ?? 'en'
-  const [draft, setDraft] = useState(() => initialOrder ? draftFromOrder(initialOrder, defaultExchangeRate, sheet) : emptyDraft(sheet, defaultExchangeRate))
+  const [draft, setDraft] = useState(() => initialOrder ? draftFromOrder(initialOrder, defaultExchangeRate, sheet) : { ...emptyDraft(sheet, defaultExchangeRate), ...prefill })
   const initialDraftSnapshot = useRef(JSON.stringify(draft))
   const dialogRef = useRef<HTMLElement | null>(null)
   const [openPicker, setOpenPicker] = useState<number | null>(null)
+  const [stockPicker, setStockPicker] = useState<number | null>(null)
+  const [stockQuery, setStockQuery] = useState('')
+  const [accountQuery, setAccountQuery] = useState('')
+  const [accountError, setAccountError] = useState(false)
+  const { products: stockProducts, loading: stockLoading } = useProducts()
+  const isCreate = !initialOrder
+  const accountLocked = Boolean(prefill?.lineName)
   const [imageQuery, setImageQuery] = useState('')
   const [imageError, setImageError] = useState('')
   const [uploadingImageIndex, setUploadingImageIndex] = useState<number | null>(null)
@@ -1001,9 +988,34 @@ function CreateOrderDialog({
   const updateLine = (index: number, key: keyof DraftLine, value: string) => {
     setDraft((current) => ({
       ...current,
-      paymentStatus: key === 'salePrice' || key === 'bankAmount' ? '' : current.paymentStatus,
-      lines: current.lines.map((line, lineIndex) => lineIndex === index ? { ...line, [key]: value } : line),
+      paymentStatus: key === 'salePrice' || key === 'bankAmount' || key === 'quantity' ? '' : current.paymentStatus,
+      lines: current.lines.map((line, lineIndex) => {
+        if (lineIndex !== index) return line
+        if (key === 'quantity' && line.unitPrice !== undefined) return { ...line, quantity: value, salePrice: String(line.unitPrice * (Number(value) || 1)) }
+        if (key === 'salePrice') return { ...line, salePrice: value, unitPrice: undefined }
+        return { ...line, [key]: value }
+      }),
     }))
+  }
+
+  const pickProduct = (index: number, product: StockProduct) => {
+    setDraft((current) => ({
+      ...current,
+      paymentStatus: '',
+      lines: current.lines.map((line, lineIndex) => lineIndex === index ? {
+        ...line,
+        itemName: product.name,
+        image: product.image,
+        images: product.image ? [product.image] : [],
+        imageName: '',
+        imageIsNew: false,
+        unitPrice: product.price,
+        productId: product.id,
+        salePrice: String(product.price * (Number(line.quantity) || 1)),
+        costRMB: product.costRMB == null ? line.costRMB : String(product.costRMB),
+      } : line),
+    }))
+    setStockPicker(null)
   }
 
   const handleFile = async (index: number, file?: File) => {
@@ -1033,6 +1045,11 @@ function CreateOrderDialog({
   const filteredImages = imageChoices.filter((choice) => `${choice.label} ${choice.itemName}`.toLocaleLowerCase().includes(imageQuery.toLocaleLowerCase()))
 
   const validateCurrentStep = () => {
+    if (isCreate && currentStep === 0 && !draft.lineName.trim()) {
+      setAccountError(true)
+      formRef.current?.querySelector<HTMLInputElement>('#order-line-name')?.focus()
+      return false
+    }
     const activePanel = formRef.current?.querySelector<HTMLElement>(`[data-order-step="${currentStep}"]`)
     const firstInvalid = activePanel?.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(':invalid')
     if (!firstInvalid) return true
@@ -1063,7 +1080,8 @@ function CreateOrderDialog({
     setSaving(true)
     setSaveError('')
     try {
-      await onSave(draft)
+      // A new order is dated when it is created and is named after the LINE account.
+      await onSave(isCreate ? { ...draft, customerName: draft.customerName.trim() || draft.lineName.trim(), day: getDefaultDay(sheet) } : draft)
     } catch (cause) {
       setSaveError(cause instanceof Error ? cause.message : t('createOrder.saveError'))
     } finally {
@@ -1101,30 +1119,49 @@ function CreateOrderDialog({
           </nav>
           <fieldset className="order-step-panel" data-order-step="0" disabled={currentStep !== 0} hidden={currentStep !== 0}>
           <div className="form-section-heading form-section-heading-first"><h3>{t('createOrder.orderInfo')}</h3><span>{t('createOrder.requiredFieldsNote')}</span></div>
+          {sheetOptions && onSheetChange && <label className="order-sheet-field">{t('createOrder.sheet')}<Dropdown className="field-trigger" value={sheet.id} onChange={(event) => onSheetChange(event.target.value)}>{sheetOptions.map((option) => <option key={option.id} value={option.id}>{sheetTitle(option, t)}</option>)}</Dropdown></label>}
+          {isCreate ? <div className="field-block line-account-field">
+            <span className="field-label">{t('createOrder.lineAccount')} <span className="required-star">*</span></span>
+            {draft.lineName ? <div className="line-account-chip">
+              <span className="order-avatar" aria-hidden="true"><LineAvatar lineName={draft.lineName} lineUserId={draft.lineUserId} /></span>
+              <strong>{draft.lineName}</strong>
+              {!accountLocked && <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setDraft((current) => ({ ...current, lineName: '', lineUserId: '' })); setAccountQuery('') }}>{t('createOrder.changeAccount')}</button>}
+            </div> : <LineNameField
+              id="order-line-name"
+              value={accountQuery}
+              placeholder={t('createOrder.accountSearch')}
+              newLabel={(name) => t('createOrder.useNewLine', { name })}
+              onChange={(value) => { setAccountQuery(value); setAccountError(false) }}
+              onPick={(contact) => { setDraft((current) => ({ ...current, lineName: contact.displayName, lineUserId: contact.lineUserId.startsWith('sheet:') ? '' : contact.lineUserId })); setAccountError(false) }}
+              onPickNew={(name) => { setDraft((current) => ({ ...current, lineName: name, lineUserId: '' })); setAccountError(false) }}
+            />}
+            {accountError && <p className="form-error" role="alert">{t('createOrder.accountRequired')}</p>}
+          </div> : <>
           <div className="form-grid two-columns">
-            <div>
-              <label className="field-label" htmlFor="order-line-name">{t('detail.lineName')}</label>
-              <LineNameField
-                id="order-line-name"
-                value={draft.lineName}
-                placeholder={t('createOrder.linePlaceholder')}
-                newLabel={(name) => t('createOrder.useNewLine', { name })}
-                onChange={(value) => { updateField('lineName', value); updateField('lineUserId', '') }}
-                onPick={(contact) => { updateField('lineName', contact.displayName); updateField('lineUserId', contact.lineUserId.startsWith('sheet:') ? '' : contact.lineUserId); if (!draft.customerName.trim()) updateField('customerName', contact.displayName) }}
-              />
+              <div>
+                <label className="field-label" htmlFor="order-line-name">{t('detail.lineName')}</label>
+                <LineNameField
+                  id="order-line-name"
+                  value={draft.lineName}
+                  placeholder={t('createOrder.linePlaceholder')}
+                  newLabel={(name) => t('createOrder.useNewLine', { name })}
+                  onChange={(value) => { updateField('lineName', value); updateField('lineUserId', '') }}
+                  onPick={(contact) => { updateField('lineName', contact.displayName); updateField('lineUserId', contact.lineUserId.startsWith('sheet:') ? '' : contact.lineUserId); if (!draft.customerName.trim()) updateField('customerName', contact.displayName) }}
+                />
+              </div>
+              <label><span className="field-label">{t('detail.customer')} <span className="required-star">*</span></span><input value={draft.customerName} onChange={(event) => updateField('customerName', event.target.value)} required placeholder={t('createOrder.customerPlaceholder')} /></label>
             </div>
-            <label><span className="field-label">{t('detail.customer')} <span className="required-star">*</span></span><input value={draft.customerName} onChange={(event) => updateField('customerName', event.target.value)} required placeholder={t('createOrder.customerPlaceholder')} /></label>
-          </div>
-          <label className="day-field"><span className="field-label">{t('createOrder.day')} <span className="required-star">*</span></span><input type="date" value={draft.day} onChange={(event) => updateField('day', event.target.value)} required /></label>
-
-          <div className="exchange-rate-field">
-            <label><span className="field-label">{t('createOrder.exchangeRate')} <span className="required-star">*</span></span><NumericInput minValue={0.01} value={draft.exchangeRate} onValueChange={(value) => { updateField('exchangeRate', value); const nextRate = Number(value); if (nextRate > 0) onExchangeRateChange(nextRate) }} required /></label>
-            <small>{t('createOrder.exchangeRateHint')}</small>
-          </div>
+            <label className="day-field"><span className="field-label">{t('createOrder.day')} <span className="required-star">*</span></span><input type="date" value={draft.day} onChange={(event) => updateField('day', event.target.value)} required /></label>
+  
+            <div className="exchange-rate-field">
+              <label><span className="field-label">{t('createOrder.exchangeRate')} <span className="required-star">*</span></span><NumericInput minValue={0.01} value={draft.exchangeRate} onValueChange={(value) => { updateField('exchangeRate', value); const nextRate = Number(value); if (nextRate > 0) onExchangeRateChange(nextRate) }} required /></label>
+              <small>{t('createOrder.exchangeRateHint')}</small>
+            </div>
+          </>}
           </fieldset>
 
           <fieldset className="order-step-panel" data-order-step="1" disabled={currentStep !== 1} hidden={currentStep !== 1}>
-          <div className="form-section-heading"><h3>{t('detail.items')}</h3><span>{t('createOrder.monthOnlyImages', { month: sheetTitle(sheet, t) })}</span></div>
+          <div className="form-section-heading"><h3>{t('detail.items')}</h3>{imageChoices.length > 0 && <span>{t('createOrder.monthOnlyImages', { month: sheetTitle(sheet, t) })}</span>}</div>
 
           {draft.lines.map((line, index) => {
             const costRequired = line.originalSalePrice === undefined
@@ -1138,15 +1175,31 @@ function CreateOrderDialog({
               <section className="draft-line-card" key={index}>
                 <div className="draft-line-heading"><strong>{t('createOrder.itemNumber', { number: index + 1 })}</strong>{draft.lines.length > 1 && <button type="button" className="remove-line" onClick={() => setDraft((current) => ({ ...current, paymentStatus: '', lines: current.lines.filter((_, lineIndex) => lineIndex !== index) }))}>{t('createOrder.remove')}</button>}</div>
                 <div className="image-source-row image-source-row-first">
+                  <button type="button" className="choose-stock-button btn btn-primary btn-sm" onClick={() => { setStockPicker(stockPicker === index ? null : index); setStockQuery(''); setOpenPicker(null) }}>
+                    <Package size={16} /> {t('createOrder.chooseFromStock')}
+                  </button>
                   <label className="upload-image-button btn btn-outline btn-sm">
                     {uploadingImageIndex === index ? <LoaderCircle size={16} className="animate-spin" /> : <ImagePlus size={16} />} {uploadingImageIndex === index ? t('createOrder.preparingImage') : t('createOrder.uploadPhoto')}
                     <input type="file" accept="image/*" disabled={uploadingImageIndex === index} onChange={(event) => void handleFile(index, event.target.files?.[0])} />
                   </label>
-                  <button type="button" className="choose-month-image btn btn-outline btn-sm" onClick={() => { setOpenPicker(openPicker === index ? null : index); setImageQuery('') }} disabled={imageChoices.length === 0 || uploadingImageIndex === index}>
+                  {imageChoices.length > 0 && <button type="button" className="choose-month-image btn btn-outline btn-sm" onClick={() => { setOpenPicker(openPicker === index ? null : index); setImageQuery(''); setStockPicker(null) }} disabled={imageChoices.length === 0 || uploadingImageIndex === index}>
                     {t('createOrder.chooseMonthImage')}
-                  </button>
+                  </button>}
                 </div>
-                <small className="image-source-hint">{t('createOrder.imagePrefillHint')}</small>
+                <small className="image-source-hint">{t('createOrder.stockPrefillHint')}</small>
+                {stockPicker === index && <div className="month-image-picker stock-picker">
+                  <input value={stockQuery} onChange={(event) => setStockQuery(event.target.value)} placeholder={t('createOrder.searchStock')} aria-label={t('createOrder.searchStock')} autoFocus />
+                  <div className="month-image-grid">
+                    {stockProducts.filter((product) => product.name.toLocaleLowerCase().includes(stockQuery.trim().toLocaleLowerCase())).map((product) => (
+                      <button type="button" key={product.id} className={product.stock <= 0 ? 'out-of-stock' : ''} onClick={() => pickProduct(index, product)}>
+                        <ProductImage src={product.image} alt={product.name} />
+                        <span>{product.name}<small>{formatMoney(product.price, language)} THB · {t('stock.inStock', { count: product.stock })}</small></span>
+                      </button>
+                    ))}
+                    {stockLoading && <span className="picker-empty"><LoaderCircle size={14} className="animate-spin" /></span>}
+                    {!stockLoading && stockProducts.length === 0 && <span className="picker-empty">{t('createOrder.noStock')}</span>}
+                  </div>
+                </div>}
                 {openPicker === index && <div className="month-image-picker">
                   <input value={imageQuery} onChange={(event) => setImageQuery(event.target.value)} placeholder={t('createOrder.filterMonthImages')} aria-label={t('createOrder.filterMonthImages')} />
                   <div className="month-image-grid">
@@ -1200,6 +1253,7 @@ function CreateOrderDialog({
             <div className="campaign-net-total"><span>{t('createOrder.paymentStatusPreview')}</span><strong>{t((draft.paymentStatus || automaticPaymentStatus) === 'จ่ายเต็ม' ? 'detail.paymentFull' : (draft.paymentStatus || automaticPaymentStatus) === 'มัดจำ' ? 'detail.paymentDeposit' : 'detail.paymentUnpaid')}</strong></div>
           </section>
 
+          {reviewExtra}
           {saveError && <p className="form-error" role="alert">{saveError}</p>}
           <p className="local-save-note">{t('createOrder.localOnly')}</p>
           </fieldset>
@@ -1313,7 +1367,7 @@ function SheetOrdersPage({
   sheetData?: SheetDataState
   loading: boolean
   onRefresh: () => void
-  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<void>
+  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>
   monthlyExpenses: MonthlyExpense[]
   onSaveMonthlyExpenses: (sheetId: string, expenses: MonthlyExpense[]) => void
   exchangeRate: number
@@ -1379,16 +1433,7 @@ function SheetOrdersPage({
   const updateStatus = (value: string) => { setStatusFilter(value); setVisibleCount(10) }
   const updateSort = (value: string) => { setSortBy(value); setVisibleCount(10) }
 
-  const imageChoices = useMemo(() => {
-    const seen = new Set<string>()
-    return orders.flatMap((order) => order.lines.flatMap((line, lineIndex) => line.images.map((url) => ({ url, label: line.itemName || line.imageName || order.customerName || order.lineName || t('createOrder.itemNumber', { number: lineIndex + 1 }), itemName: line.itemName || line.imageName || '', salePrice: line.salePrice }))))
-      .filter((choice) => {
-        const key = `${choice.url}|${choice.itemName}|${choice.salePrice}`
-        if (seen.has(key)) return false
-        seen.add(key)
-        return true
-      })
-  }, [orders, t])
+  const imageChoices = useMemo(() => getImageChoices(orders, t), [orders, t])
 
   const saveOrder = async (draft: OrderDraft) => {
     await onCreateOrder(sheet.id, draft)
@@ -1416,7 +1461,7 @@ function SheetOrdersPage({
           <button type="button" className={`icon-button${searchOpen ? ' is-active' : ''}`} aria-label={t(searchOpen ? 'orders.closeSearch' : 'orders.search')} aria-expanded={searchOpen} aria-controls="order-search-field" onClick={() => setSearchOpen((open) => !open)}>
             {searchOpen ? <X size={24} /> : <Search size={24} />}
           </button>
-          {sheet.kind === 'sales' && <button type="button" className="icon-button" aria-label={exportingReport ? t('backup.preparing') : t('backup.exportMonthly')} onClick={() => onExportMonthlyReport(sheet.id)} disabled={exportingReport}>{exportingReport ? <LoaderCircle size={22} className="animate-spin" /> : <Download size={23} />}</button>}
+          <button type="button" className="icon-button" aria-label={exportingReport ? t('backup.preparing') : t('backup.exportMonthly')} onClick={() => onExportMonthlyReport(sheet.id)} disabled={exportingReport}>{exportingReport ? <LoaderCircle size={22} className="animate-spin" /> : <Download size={23} />}</button>
         </>}
       />
 
@@ -1432,12 +1477,12 @@ function SheetOrdersPage({
             </label>
           </div>}
 
-          {loading && !sheetData ? <div className="stat-strip" aria-busy="true" aria-label={t('sheet.loading')}>{Array.from({ length: 3 }, (_, index) => <SkeletonLine className="h-[68px] w-full rounded-[20px]" key={index} />)}</div> : <div className={`stat-strip${sheet.kind === 'sales' ? '' : ' two'}`}>
+          {loading && !sheetData ? <div className="stat-strip" aria-busy="true" aria-label={t('sheet.loading')}>{Array.from({ length: 3 }, (_, index) => <SkeletonLine className="h-[68px] w-full rounded-[20px]" key={index} />)}</div> : <div className="stat-strip">
             <div className="stat-tile accent"><span>{t('orders.statSales')}</span><strong>{formatMoney(sheetTotal(orders), language)} <small>THB</small></strong></div>
-            {sheet.kind === 'sales' ? <>
+            <>
               <div className={`stat-tile${profitReady ? (totalProfit.amount! < 0 ? ' bad' : ' good') : ''}`}><span>{t('orders.statProfit')}</span><strong>{profitReady ? <>{formatMoney(totalProfit.amount!, language)} <small>THB</small></> : '—'}</strong>{profitNote && <em>{profitNote}</em>}</div>
               <button type="button" className="stat-tile" onClick={() => setExpensesOpen(true)}><Pencil size={13} /><span>{t('expenses.open')}</span><strong>{formatMoney(expenseTotal, language)} <small>THB</small></strong></button>
-            </> : <div className="stat-tile"><span>{t('analytics.orders')}</span><strong>{orders.length}</strong><em>{t('orders.orders')}</em></div>}
+            </>
           </div>}
 
           <div className="orders-toolbar">
@@ -1477,7 +1522,7 @@ function SheetOrdersPage({
   )
 }
 
-function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<void>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
+function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const { orderId } = useParams()
@@ -1492,11 +1537,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
   const order = sheetData?.orders.find((item) => item.id === orderId)
   const [campaignEnabled, setCampaignEnabled] = useState(() => order?.isCampaign ?? false)
   const [campaignDiscount, setCampaignDiscount] = useState(() => String(order?.campaignDiscount ?? ''))
-  const imageChoices = useMemo(() => {
-    const seen = new Set<string>()
-    return (sheetData?.orders ?? EMPTY_ORDERS).flatMap((entry) => entry.lines.flatMap((line, lineIndex) => line.images.map((url) => ({ url, label: line.itemName || line.imageName || entry.customerName || entry.lineName || t('createOrder.itemNumber', { number: lineIndex + 1 }), itemName: line.itemName || line.imageName || '', salePrice: line.salePrice }))))
-      .filter((choice) => { const key = `${choice.url}|${choice.itemName}|${choice.salePrice}`; if (seen.has(key)) return false; seen.add(key); return true })
-  }, [sheetData?.orders, t])
+  const imageChoices = useMemo(() => getImageChoices(sheetData?.orders ?? EMPTY_ORDERS, t), [sheetData?.orders, t])
   const needsOrderPage = !order && Boolean(sheetData?.hasMore) && !sheetData?.loadingMore && !sheetData?.loadMoreError
   useEffect(() => { if (needsOrderPage) onLoadMoreData(sheet.id) }, [needsOrderPage, onLoadMoreData, sheet.id])
   if (loading && !sheetData) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loading')}><ScreenHeader /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /><SkeletonLine className="h-40 w-full rounded-2xl" /></div></div></section>
@@ -1688,7 +1729,7 @@ function AdminLoginPage({ onLogin }: { onLogin: (username: string, password: str
 function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, analyticsDataLoading, onLoadAllSalesSheets }: { dataBySheet: Record<string, SheetDataState>; monthlyExpensesBySheet: Record<string, MonthlyExpense[]>; sheets: SheetDefinition[]; loading: boolean; analyticsDataLoading: boolean; onLoadAllSalesSheets: () => void }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
-  const salesSheets = sheets.filter((sheet) => sheet.kind === 'sales').sort((a, b) => a.year - b.year || MONTH_INDEX[a.monthKey] - MONTH_INDEX[b.monthKey])
+  const salesSheets = [...sheets].sort((a, b) => a.year - b.year || MONTH_INDEX[a.monthKey] - MONTH_INDEX[b.monthKey])
   const comparisonDate = getCurrentDate()
   const defaultCurrentSheet = salesSheets.find((sheet) => sheet.year === comparisonDate.getFullYear() && MONTH_INDEX[sheet.monthKey] === comparisonDate.getMonth()) ?? getCurrentMonthSheet(dataBySheet, sheets)
   const [selectedSheetId, setSelectedSheetId] = useState(defaultCurrentSheet.id)
@@ -2002,10 +2043,12 @@ function App() {
     const targetSheets = forcedTargets
       ? allSheets.filter((sheet) => forcedTargets.includes(sheet.id))
       : pathname === '/admin/settings' ? []
-        : pathname === '/admin/analytics' ? allSheets.filter((sheet) => sheet.kind === 'sales')
+        : pathname === '/admin/analytics' ? allSheets
           : pathname === '/admin/orders' ? [getCurrentMonthSheet(dataBySheet, allSheets)]
             : selectedSheetId ? allSheets.filter((sheet) => sheet.id === selectedSheetId)
               : allSheets
+    // A month sheet that is not created yet has nothing to load.
+    for (const sheet of targetSheets.filter((item) => !item.gid)) if (!dataBySheet[sheet.id]) setDataBySheet((current) => ({ ...current, [sheet.id]: current[sheet.id] ?? { orders: [], hasMore: false } }))
     const hasLoadedTargets = targetSheets.length > 0 && targetSheets.every((sheet) => Boolean(dataBySheet[sheet.id]))
     if (!forcedTargets && (targetSheets.length === 0 || hasLoadedTargets)) {
       setLoading(false)
@@ -2019,7 +2062,7 @@ function App() {
       return
     }
     const controller = new AbortController()
-    fetchAllSheets(controller.signal, targetSheets, pathname === '/admin/home' ? HOME_SHEET_BATCH_SIZE : 120)
+    fetchAllSheets(controller.signal, targetSheets.filter((sheet) => sheet.gid), pathname === '/admin/home' ? HOME_SHEET_BATCH_SIZE : 120)
       .then((result) => setDataBySheet((current) => ({ ...current, ...result })))
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -2159,7 +2202,7 @@ function App() {
     analyticsLoadRef.current = true
     setAnalyticsDataLoading(true)
     try {
-      for (const sheet of allSheets.filter((item) => item.kind === 'sales')) {
+      for (const sheet of allSheets) {
         let current = dataBySheet[sheet.id]
         while (current?.hasMore && !current.loadMoreError) {
           if (activePageLoadsRef.current.has(sheet.id)) break
@@ -2428,7 +2471,7 @@ function App() {
     const pathname = location.pathname
     const selectedSheetId = pathname.startsWith('/admin/sheets/') ? pathname.split('/')[3] : ''
     const targets = pathname === '/admin/settings' ? []
-      : pathname === '/admin/analytics' ? allSheets.filter((sheet) => sheet.kind === 'sales').map((sheet) => sheet.id)
+      : pathname === '/admin/analytics' ? allSheets.map((sheet) => sheet.id)
         : pathname === '/admin/orders' ? [getCurrentMonthSheet(dataBySheet, allSheets).id]
           : selectedSheetId ? [selectedSheetId]
             : allSheets.map((sheet) => sheet.id)
@@ -2507,6 +2550,7 @@ function App() {
         costTHB,
         images: line.images.length ? line.images : line.image ? [line.image] : [],
         attributes: line.attributes,
+        productId: line.productId,
       }
     })
     const grossSales = lines.reduce((sum, line) => sum + line.salePrice, 0)
@@ -2539,8 +2583,13 @@ function App() {
       isOverride: originalOrder ? (!originalOrder.isLocal || originalOrder.isOverride) : false,
       updatedAt: Date.now(),
     }
-    const targetSheet = allSheets.find((sheet) => sheet.id === sheetId)
+    let targetSheet = allSheets.find((sheet) => sheet.id === sheetId)
+    if (!targetSheet && sheetId.startsWith(AUTO_SHEET_PREFIX)) {
+      const pending = pendingMonthSheet()
+      targetSheet = pending.id === sheetId ? await createDatabaseSheet({ kind: pending.kind, monthKey: pending.monthKey, year: pending.year, customName: pending.customName }) : undefined
+    }
     if (!targetSheet?.gid) throw new Error('This order is not linked to an app database sheet.')
+    sheetId = targetSheet.id
     const isUpdate = Boolean(originalOrder?.sheetRow && originalOrder.sheetRow > 0)
     const response = await fetch('/api/orders', {
       method: isUpdate ? 'PUT' : 'POST',
@@ -2548,7 +2597,10 @@ function App() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ gid: targetSheet.gid, order }),
     })
-    const result = await response.json().catch(() => ({})) as { error?: string; orderId?: string; rowNumbers?: number[] }
+    const result = await response.json().catch(() => ({})) as { error?: string; code?: string; products?: { name: string; stock: number }[]; orderId?: string; rowNumbers?: number[] }
+    if (result.code === 'insufficient_stock') {
+      throw new Error(i18n.t('createOrder.insufficientStock', { items: (result.products ?? []).map((product) => i18n.t('createOrder.stockLeft', { name: product.name, count: product.stock })).join(', ') }))
+    }
     if (response.status === 401) {
       throw new Error('Your secure session has expired.')
     }
@@ -2580,16 +2632,16 @@ function App() {
       })
     }
     if (rate !== exchangeRate) setExchangeRate(rate)
+    return { sheetId, order: savedOrder }
   }
 
   const createDatabaseSheet = async (sheet: Omit<SheetDefinition, 'id' | 'gid' | 'titleKey'>) => {
-    const template = SHEETS.find((item) => item.kind === sheet.kind)
-    if (!template) throw new Error('Could not find a matching sheet template.')
+    const template = SHEETS[0]
     const response = await fetch('/api/sheets', {
       method: 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name: sheet.customName, kind: sheet.kind, monthKey: sheet.monthKey, year: sheet.year, templateGid: template.gid }),
+      body: JSON.stringify({ name: sheet.customName, kind: sheet.kind, monthKey: sheet.monthKey, year: sheet.year, templateGid: template?.gid }),
     })
     const result = await response.json().catch(() => ({})) as { error?: string; sheet?: { sheetId: string; title: string } }
     if (response.status === 401) throw new Error('Your secure session has expired.')
@@ -2620,6 +2672,7 @@ function App() {
 
   return (
     <LineContactsProvider enabled={isAdminAuthenticated} knownNames={knownLineNames}>
+    <ChatProvider enabled={isAdminAuthenticated}>
     <main className="app-stage">
       <div className="app-shell">
 
@@ -2629,6 +2682,9 @@ function App() {
           <Route path="/admin/sheets/:sheetId" element={<SheetRouteView dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === (location.pathname.split('/')[3] ?? '')} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId/orders/:orderId" element={<OrderDetailsRoute dataBySheet={mergedDataBySheet} sheets={allSheets} loading={loading} onRefresh={refresh} onSaveOrder={saveOrderToSheet} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} onLoadMoreData={loadMoreSheetData} />} />
           <Route path="/admin/analytics" element={<AnalyticsPage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} analyticsDataLoading={analyticsDataLoading} onLoadAllSalesSheets={loadAllSalesSheets} />} />
+          <Route path="/admin/stock" element={<ProductsPage />} />
+          <Route path="/admin/chat" element={<ChatInboxPage />} />
+          <Route path="/admin/chat/:userId" element={<ChatThreadRoute dataBySheet={mergedDataBySheet} sheets={allSheets} onCreateOrder={saveOrderToSheet} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} />} />
           <Route path="/admin/image" element={<ImagePage />} />
           <Route path="/admin/settings" element={<SettingsPage onExportBackup={exportFullBackup} backupLoading={backupLoading} backupMessage={backupMessage} onExportDateRange={exportDateRange} rangeExportLoading={rangeExportLoading} rangeExportMessage={rangeExportMessage} onLogout={logout} />} />
           <Route path="*" element={<Navigate to="/admin/home" replace />} />
@@ -2636,6 +2692,7 @@ function App() {
         <BottomNavigation desktop />
       </div>
     </main>
+    </ChatProvider>
     </LineContactsProvider>
   )
 }
@@ -2661,7 +2718,7 @@ function SheetRouteView({
   dataBySheet: Record<string, SheetDataState>
   loading: boolean
   onRefresh: () => void
-  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<void>
+  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>
   monthlyExpensesBySheet: Record<string, MonthlyExpense[]>
   onSaveMonthlyExpenses: (sheetId: string, expenses: MonthlyExpense[]) => void
   exchangeRate: number
@@ -2677,11 +2734,83 @@ function SheetRouteView({
   return <SheetOrdersPage key={sheet.id} sheet={sheet} sheetData={dataBySheet[sheet.id]} loading={loading} onRefresh={onRefresh} onCreateOrder={onCreateOrder} monthlyExpenses={monthlyExpensesBySheet[sheet.id] ?? []} onSaveMonthlyExpenses={onSaveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onLoadMoreData={onLoadMoreData} onExportMonthlyReport={onExportMonthlyReport} exportingReport={exportingReport} exportMessage={exportMessage} />
 }
 
-function OrderDetailsRoute({ dataBySheet, sheets, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { dataBySheet: Record<string, SheetDataState>; sheets: SheetDefinition[]; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<void>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
+function OrderDetailsRoute({ dataBySheet, sheets, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { dataBySheet: Record<string, SheetDataState>; sheets: SheetDefinition[]; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { sheetId } = useParams()
   const sheet = sheets.find((item) => item.id === sheetId)
   if (!sheet) return <Navigate to="/admin/home" replace />
   return <OrderDetailsPage sheet={sheet} sheetData={dataBySheet[sheet.id]} loading={loading} onRefresh={onRefresh} onSaveOrder={onSaveOrder} exchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onLoadMoreData={onLoadMoreData} />
+}
+
+function getImageChoices(orders: SheetOrder[], t: TFunction): ImageChoice[] {
+  const seen = new Set<string>()
+  return orders.flatMap((order) => order.lines.flatMap((line, lineIndex) => line.images.map((url) => ({ url, label: line.itemName || line.imageName || order.customerName || order.lineName || t('createOrder.itemNumber', { number: lineIndex + 1 }), itemName: line.itemName || line.imageName || '', salePrice: line.salePrice }))))
+    .filter((choice) => {
+      const key = `${choice.url}|${choice.itemName}|${choice.salePrice}`
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
+}
+
+function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, exchangeRate, onExchangeRateChange }: {
+  dataBySheet: Record<string, SheetDataState>
+  sheets: SheetDefinition[]
+  onCreateOrder: (sheetId: string, draft: OrderDraft) => Promise<{ sheetId: string; order: SheetOrder }>
+  exchangeRate: number
+  onExchangeRateChange: (value: number) => void
+}) {
+  const { userId = '' } = useParams()
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [orderContact, setOrderContact] = useState<ChatContact | null>(null)
+  const [sheetId, setSheetId] = useState('')
+  const [sendSummary, setSendSummary] = useState(false)
+  const [notice, setNotice] = useState('')
+  const savedSheets = useMemo(() => sheets.filter((sheet) => sheet.gid), [sheets])
+  const sheet = savedSheets.find((item) => item.id === sheetId) ?? getCurrentMonthSheet(dataBySheet, savedSheets)
+  const orderSheets = savedSheets.some((item) => item.id === sheet.id) ? savedSheets : [sheet, ...savedSheets]
+  const orders = useMemo<ChatOrderRef[]>(() => sheets.flatMap((item) => (dataBySheet[item.id]?.orders ?? []).map((order) => ({ sheetId: item.id, sheetLabel: sheetTitle(item, t), order, sortTime: getOrderSortTimestamp(order, item) }))), [dataBySheet, sheets, t])
+  const imageChoices = useMemo(() => getImageChoices(dataBySheet[sheet.id]?.orders ?? EMPTY_ORDERS, t), [dataBySheet, sheet.id, t])
+
+  const openCreate = (contact: ChatContact) => {
+    setSendSummary(false)
+    setSheetId('')
+    setOrderContact(contact)
+  }
+
+  const save = async (draft: OrderDraft) => {
+    const { sheetId: savedSheetId, order: saved } = await onCreateOrder(sheet.id, draft)
+    setOrderContact(null)
+    if (sendSummary) {
+      const response = await fetch('/api/line-chat', {
+        method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'send', userId, text: buildOrderSummaryMessage(saved), clientId: crypto.randomUUID() }),
+      }).catch(() => null)
+      if (!response?.ok) {
+        setNotice(t('chat.summaryFailed'))
+        window.setTimeout(() => setNotice(''), 4000)
+        return
+      }
+    }
+    navigate(`/admin/sheets/${savedSheetId}/orders/${saved.id}`)
+  }
+
+  return <>
+    <ChatThreadPage key={userId} userId={userId} orders={orders} onCreateOrder={openCreate} />
+    {orderContact && <CreateOrderDialog
+      sheet={sheet}
+      sheetOptions={orderSheets}
+      onSheetChange={setSheetId}
+      imageChoices={imageChoices}
+      prefill={{ lineName: orderContact.displayName, lineUserId: orderContact.lineUserId, customerName: orderContact.displayName }}
+      reviewExtra={<label className="campaign-toggle chat-summary-toggle"><input type="checkbox" checked={sendSummary} onChange={(event) => setSendSummary(event.target.checked)} />{t('chat.sendSummary')}</label>}
+      defaultExchangeRate={exchangeRate}
+      onExchangeRateChange={onExchangeRateChange}
+      onClose={() => setOrderContact(null)}
+      onSave={save}
+    />}
+    {notice && <p className="app-toast" role="status">{notice}</p>}
+  </>
 }
 
 export default App

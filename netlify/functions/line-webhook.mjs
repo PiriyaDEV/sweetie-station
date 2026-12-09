@@ -1,5 +1,6 @@
-import { validLineSignature, fetchLineProfile, userIdsFromEvents } from '../lib/line.mjs'
-import { upsertLineContact } from '../lib/database.mjs'
+import { validLineSignature, fetchLineProfile, userIdsFromEvents, messagesFromEvents, unsentMessageIdsFromEvents } from '../lib/line.mjs'
+import { upsertLineContact, insertLineMessage, markLineMessagesUnsent } from '../lib/database.mjs'
+import { notifyNewCustomerMessages } from '../lib/push.mjs'
 
 // Public endpoint called by LINE. Authenticated only by the x-line-signature header.
 export default async function handler(request) {
@@ -16,13 +17,27 @@ export default async function handler(request) {
   let payload
   try { payload = JSON.parse(rawBody) } catch { return new Response('Bad request', { status: 400 }) }
 
+  // Never fail the webhook below: LINE would retry and disable it after repeated errors.
+  const newMessages = []
+  for (const message of messagesFromEvents(payload.events)) {
+    try { if (await insertLineMessage(message)) newMessages.push(message) } catch (error) { console.error('Could not store LINE message.', error instanceof Error ? error.message : error) }
+  }
+  try { await markLineMessagesUnsent(unsentMessageIdsFromEvents(payload.events)) } catch { /* Unsend is best effort. */ }
+
+  const contacts = new Map()
   for (const userId of userIdsFromEvents(payload.events)) {
     try {
       const profile = await fetchLineProfile(userId, accessToken)
-      if (profile) await upsertLineContact(profile)
+      if (profile) {
+        contacts.set(userId, profile)
+        await upsertLineContact(profile)
+      }
     } catch {
-      // Never fail the webhook: LINE would retry and disable it after repeated errors.
+      // Profile refresh is best effort.
     }
   }
+
+  // Tell the admin's devices about new customer messages; redelivered events are skipped above.
+  await notifyNewCustomerMessages(newMessages, contacts)
   return new Response('OK', { status: 200 })
 }
