@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stock and order flow</title>
+<meta name="claude:search" content="A design spec, in Thai, for a small shop's stock and order system: products tagged preorder or ready to ship, stock added as separate FIFO lots, and a step-by-step order route from customer order to closing. It shows the route as a two-track diagram, phone screen mock-ups in pink and cocoa, money and profit rules, the data model and open questions.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Kanit:wght@500;600;700&family=Prompt:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a product spec the shop owner reads on a phone and signs off
+   IDEA the shop's own order slip: pink route stamps, cocoa ink, receipts with sums
+   PICTURE a two-track route (preorder / ready to ship) of numbered stations with gates
+   COLOUR white ground, Sweetie pink #dd5f86 leading, cocoa ink, blush fields, mint for ready
+   TYPE Kanit for headings, Prompt for text (both Thai)
+   LAYOUT title + route full width; then bands of text beside phone mock-ups; stacks below 760px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1d1512);--ink:light-dark(#4a3a2e,#f6e9ee);--soft:light-dark(#7a6656,#c9b4bd);--pink:light-dark(#dd5f86,#f07fa3);--pinkink:light-dark(#b83a63,#ffb3cb);--blush:light-dark(#fcedf3,#33212a);--line:light-dark(#f3d6e2,#4a3340);--mint:light-dark(#1f8a4c,#6fd99a);--mintbg:light-dark(#e5f7ea,#173326);--amber:light-dark(#8a5a00,#f3c46b);--amberbg:light-dark(#fff2d6,#3a2c10);--card:light-dark(#ffffff,#271b18);--phone:light-dark(#4a3a2e,#0f0b0a)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:64px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Prompt,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Kanit,Prompt,sans-serif;line-height:1.15;letter-spacing:-.01em;margin:0}
+h1{font-size:clamp(32px,5vw,48px);text-wrap:balance}
+h2{font-size:clamp(24px,3vw,30px);margin-bottom:12px;text-wrap:balance}
+h3{font-size:18px;margin:18px 0 6px}
+p{margin:0 0 12px;max-width:68ch}
+ul{margin:0 0 12px;padding-left:20px}
+li{margin:4px 0}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1180px;margin:0 auto}
+.top{background:var(--blush)}
+.lead{font-size:18px;margin-top:12px;max-width:62ch}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:20px}
+.nav a{color:var(--pinkink);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:8px 14px;text-decoration:none;font-size:14px;min-height:40px;display:inline-flex;align-items:center}
+.nav a:focus-visible,button:focus-visible{outline:3px solid var(--pink);outline-offset:2px}
+.track{margin-top:28px;background:var(--card);border:1px solid var(--line);border-radius:24px;padding:20px}
+.track+.track{margin-top:14px}
+.thead{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:14px}
+.tag{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 12px;font-size:14px;font-weight:600;white-space:nowrap}
+.pre{background:var(--blush);color:var(--pinkink)}
+.rdy{background:var(--mintbg);color:var(--mint)}
+.gatebadge{background:var(--amberbg);color:var(--amber)}
+.route{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:10px;counter-reset:s}
+.route li{position:relative;margin:0;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:12px 12px 12px 12px}
+.route b{display:flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--pink);color:#fff;font:600 15px Kanit,sans-serif;margin-bottom:6px}
+.rdy-route b{background:var(--mint)}
+.route strong{display:block;font-size:15px;line-height:1.3}
+.route small{display:block;color:var(--soft);font-size:13px;line-height:1.4;margin-top:4px}
+.route .gate{border-color:var(--amber);border-style:dashed}
+.route .gate::before{content:"ด่านเช็ก";position:absolute;top:-10px;right:10px;background:var(--amberbg);color:var(--amber);font-size:12px;padding:0 8px;border-radius:999px}
+.route .opt{opacity:.75;border-style:dotted}
+.legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:12px;font-size:14px;color:var(--soft)}
+.two{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:clamp(20px,4vw,48px);align-items:start}
+.alt{background:var(--blush)}
+.phones{display:flex;flex-wrap:wrap;gap:16px;justify-content:center}
+.phone{width:290px;max-width:100%;background:var(--phone);border-radius:34px;padding:10px;box-shadow:0 10px 30px color-mix(in srgb,var(--ink) 18%,transparent)}
+.screen{background:var(--bg);border-radius:26px;overflow:hidden;font-size:14px;min-height:480px;display:flex;flex-direction:column}
+.sbar{display:flex;justify-content:space-between;padding:8px 18px 4px;font-size:12px;font-weight:600}
+.shead{padding:6px 16px 10px;font:600 20px Kanit,sans-serif}
+.tabs{display:flex;margin:0 14px 10px;background:var(--blush);border-radius:999px;padding:4px}
+.tabs span{flex:1;text-align:center;padding:8px 4px;border-radius:999px;font-weight:600;font-size:13px;color:var(--soft)}
+.tabs .on{background:var(--card);color:var(--pinkink);box-shadow:0 1px 3px color-mix(in srgb,var(--ink) 15%,transparent)}
+.rows{padding:0 12px;display:grid;gap:8px;flex:1}
+.prod{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:8px}
+.thumb{width:52px;height:52px;border-radius:12px;background:linear-gradient(135deg,var(--blush),color-mix(in srgb,var(--pink) 35%,var(--blush)))}
+.thumb.m{background:linear-gradient(135deg,var(--mintbg),color-mix(in srgb,var(--mint) 30%,var(--mintbg)))}
+.prod strong{display:block;font-size:14px;line-height:1.3}
+.prod small{color:var(--soft);font-size:12px}
+.num{font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
+.pill{display:inline-block;font-size:11px;font-weight:600;border-radius:999px;padding:1px 8px;margin-right:4px}
+.cta{margin:12px;background:var(--pink);color:#fff;border:0;border-radius:999px;padding:12px;font:600 15px Prompt,sans-serif;text-align:center}
+.sheet{margin:8px 12px 12px;background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px;display:grid;gap:8px}
+.f{display:grid;gap:2px}
+.f label{font-size:12px;color:var(--soft)}
+.f div{border:1px solid var(--line);border-radius:10px;padding:7px 10px;font-variant-numeric:tabular-nums}
+.f .calc{background:var(--blush);border-style:dashed}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.step{display:grid;grid-template-columns:26px minmax(0,1fr);gap:10px;padding:6px 14px}
+.dot{width:26px;height:26px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid var(--line);color:var(--soft)}
+.done .dot{background:var(--pink);border-color:var(--pink);color:#fff}
+.cur .dot{border-color:var(--pink);color:var(--pinkink)}
+.step strong{font-size:14px;display:block}
+.step small{color:var(--soft);font-size:12px}
+.money{margin:4px 14px 0;border-top:1px dashed var(--line);padding-top:8px;display:grid;gap:2px;font-size:13px}
+.money div{display:flex;justify-content:space-between;gap:8px}
+.money .tot{font-weight:700;font-size:15px}
+.money .due{color:var(--pinkink);font-weight:700}
+.chat{flex:1;padding:8px 12px;display:grid;gap:8px;align-content:start;background:light-dark(#f7f1f4,#211816)}
+.bub{max-width:82%;background:var(--card);border-radius:16px 16px 16px 4px;padding:8px 10px;font-size:13px;line-height:1.45}
+.bub.me{justify-self:end;background:var(--pink);color:#fff;border-radius:16px 16px 4px 16px}
+.bub.held{outline:2px solid var(--pink)}
+.menu{justify-self:start;background:var(--card);border-radius:14px;box-shadow:0 8px 24px color-mix(in srgb,var(--ink) 25%,transparent);overflow:hidden;width:78%}
+.menu span{display:block;padding:10px 12px;border-bottom:1px solid var(--line);font-size:13px}
+.menu span:first-child{color:var(--pinkink);font-weight:600}
+.menu span:last-child{border:0}
+.tbl{overflow-x:auto;margin:10px 0 16px;border:1px solid var(--line);border-radius:16px;background:var(--card)}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{padding:9px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{font-weight:600;background:var(--blush)}
+tr:last-child td{border-bottom:0}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+code{font-size:13px;background:var(--blush);padding:1px 6px;border-radius:6px;overflow-wrap:anywhere}
+.note{border-left:4px solid var(--pink);background:var(--card);padding:12px 16px;border-radius:0 14px 14px 0;margin:12px 0}
+.q{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr))}
+.q div{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px 16px}
+.q strong{display:block;font-family:Kanit,sans-serif;font-size:17px;margin-bottom:4px}
+.foot{font-size:13px;color:var(--soft)}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}.phones{justify-content:flex-start}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:7px 8px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 10px}.stack td::before{content:attr(data-l);color:var(--soft);font-weight:600}}
+@media(prefers-reduced-motion:no-preference){.route li{transition:transform .15s ease-out}.route li:hover{transform:translateY(-2px)}}
+</style>
+</head>
+<body>
+
+<header class="band top">
+  <div class="wrap">
+    <h1>Flow สต็อกและออเดอร์ (ฉบับร่าง v2)</h1>
+    <p class="lead">สินค้า 1 ตัวติ๊กได้ทั้ง Pre-order และพร้อมส่ง ของพร้อมส่งเข้าสต็อกเป็นล็อตๆ ตัดแบบ FIFO ส่วนออเดอร์เดินตามสถานีทีละขั้น และมีด่านเช็กที่อยู่ มัดจำ และวิธีส่งในจุดที่ลืมบ่อย</p>
+    <nav class="nav" aria-label="ส่วนของหน้า">
+      <a href="#route">เส้นทางออเดอร์</a><a href="#stock">สต็อก</a><a href="#order">หน้าออเดอร์</a><a href="#address">ที่อยู่จากแชท</a><a href="#money">เงินและกำไร</a><a href="#data">ข้อมูล</a><a href="#ui">UI</a><a href="#questions">สิ่งที่ตกลงแล้ว</a>
+    </nav>
+
+    <section id="route" aria-label="เส้นทางออเดอร์">
+      <div class="track">
+        <div class="thead"><span class="tag pre">Pre-order</span><span class="foot">ออเดอร์ที่มีของ pre-order อย่างน้อย 1 ชิ้น (ถ้ามีของพร้อมส่งปนอยู่ก็ใช้เส้นนี้)</span></div>
+        <ol class="route">
+          <li><b>1</b><strong>ลูกค้าสั่ง</strong><small>เลือกสินค้า ใส่ส่วนลด ยอดมัดจำ วิธีส่ง และห่อของขวัญ</small></li>
+          <li><b>2</b><strong>รับยอดโอน</strong><small>บันทึกยอดที่รับจริง ระบบบอกเองว่าเป็นมัดจำหรือจ่ายครบ</small></li>
+          <li class="gate"><b>3</b><strong>สั่งของ</strong><small>ต้องมีที่อยู่และยอดโอนก่อน จากนั้นกรอกทุน ¥ เรท และค่าส่งในจีน</small></li>
+          <li><b>4</b><strong>ของถึงไทย</strong><small>กรอกค่าขนส่งจีน → ไทย</small></li>
+          <li><b>5</b><strong>เลือกวิธีส่ง</strong><small>ลงทะเบียน ฟรี · EMS ฿30 (แก้ได้) · Grab เก็บปลายทาง</small></li>
+          <li class="gate"><b>6</b><strong>เช็คยอดคงเหลือ</strong><small>เฉพาะออเดอร์มัดจำ ต้องเก็บยอดที่เหลือ + ค่าส่ง ให้ครบ</small></li>
+          <li><b>7</b><strong>แพ็คของ</strong><small>เช็คลิสต์ว่าของครบ และห่อของขวัญแล้ว (ถ้าลูกค้าขอ)</small></li>
+          <li><b>8</b><strong>จัดส่ง</strong><small>ใส่เลข tracking หรือกดว่าส่ง Grab แล้ว</small></li>
+          <li><b>9</b><strong>ปิดออเดอร์</strong><small>ล็อกกำไรจริง</small></li>
+        </ol>
+      </div>
+      <div class="track">
+        <div class="thead"><span class="tag rdy">พร้อมส่ง</span><span class="foot">ออเดอร์ที่มีแต่ของพร้อมส่ง ตัดสต็อก FIFO ตั้งแต่ตอนสร้างออเดอร์</span></div>
+        <ol class="route rdy-route">
+          <li><b>1</b><strong>ลูกค้าสั่ง</strong><small>ตัดสต็อกและดึงทุนจากล็อตที่เข้าก่อน</small></li>
+          <li><b>2</b><strong>รับยอดโอน</strong><small>ส่วนใหญ่จ่ายเต็ม แต่มัดจำได้</small></li>
+          <li><b>3</b><strong>เลือกวิธีส่ง</strong><small>เหมือนเส้น pre-order</small></li>
+          <li class="gate"><b>4</b><strong>เช็คยอดคงเหลือ</strong><small>ขึ้นเฉพาะตอนยังมียอดค้าง</small></li>
+          <li class="gate"><b>5</b><strong>แพ็คของ</strong><small>ต้องมีที่อยู่ก่อน</small></li>
+          <li><b>6</b><strong>จัดส่ง</strong><small>tracking / Grab</small></li>
+          <li><b>7</b><strong>ปิดออเดอร์</strong><small>กำไรรู้ตั้งแต่ขั้นแรก</small></li>
+        </ol>
+      </div>
+      <div class="legend"><span><span class="tag gatebadge">ด่านเช็ก</span> ปุ่มขั้นนี้กดไม่ได้จนกว่าเงื่อนไขจะครบ และมีข้อความบอกว่าขาดอะไร</span><span>ทุกขั้นกดย้อนกลับได้ ยกเว้นหลังปิดออเดอร์ ซึ่งต้องกด "เปิดออเดอร์อีกครั้ง"</span></div>
+    </section>
+  </div>
+</header>
+
+<section class="band" id="stock">
+  <div class="wrap two">
+    <div>
+      <h2>สต็อก: สินค้าเดียว สองแท็บ และเพิ่มของเป็นล็อต</h2>
+      <h3>สินค้า (ฟอร์มเดียว)</h3>
+      <ul>
+        <li>ข้อมูลกลาง: รูป ชื่อ โน้ต และ tag <span class="tag pre">Pre-order</span> <span class="tag rdy">พร้อมส่ง</span> ติ๊กได้ทั้งคู่ แต่ต้องติ๊กอย่างน้อย 1</li>
+        <li>ส่วน Pre-order (ขึ้นเมื่อติ๊ก): <b>ราคาขาย</b> และ <b>ต้นทุนคร่าวๆ (บาท)</b> ระบบโชว์ "กำไรประมาณ ฿xx" ไว้ดูเท่านั้น ไม่เอาไปคิดในรายงาน</li>
+        <li>ส่วนพร้อมส่ง (ขึ้นเมื่อติ๊ก): <b>ราคาขายพร้อมส่ง</b> (แยกจากราคา pre-order ได้) จำนวนคงเหลือ (รวมจากล็อต แก้มือไม่ได้) และปุ่ม <b>เพิ่มของในสต็อก</b></li>
+      </ul>
+      <h3>แท็บ Pre-order / พร้อมส่ง</h3>
+      <p>สินค้าที่ติ๊กทั้งสองอย่างโผล่ทั้งสองแท็บ แท็บ Pre-order โชว์ราคากับกำไรคร่าวๆ ส่วนแท็บพร้อมส่งโชว์จำนวนคงเหลือ (สีเขียว / เหลืองเมื่อเหลือ ≤ 2 / แดงเมื่อหมด) และมีปุ่มหลัก "เพิ่มของในสต็อก"</p>
+      <h3>เพิ่มของในสต็อก = 1 transaction (ล็อต)</h3>
+      <p>ทุกครั้งที่เพิ่มของ เก็บเป็นล็อตแยก ไม่เอาไปเฉลี่ยรวม เพราะแต่ละรอบเรทไม่เท่ากัน ฟอร์มมี: สินค้า, จำนวน, ทุน ¥ ต่อชิ้น, เรท → ทุน ฿ ต่อชิ้น (คำนวณให้แต่แก้ได้), ค่าส่งจีนทั้งล็อต, ราคาขาย (อัปเดตราคาพร้อมส่งของสินค้า), วันที่ และโน้ต</p>
+      <p>ทุนต่อชิ้นของล็อต = ทุน ฿ + ค่าส่งจีน ÷ จำนวน ตอนลูกค้าซื้อ ระบบตัดจากล็อตเก่าสุดก่อน (FIFO) และจำไว้ว่าแต่ละชิ้นมาจากล็อตไหน ถ้ายกเลิกออเดอร์ ของจะคืนเข้าล็อตเดิม</p>
+      <div class="tbl"><table class="stack">
+        <thead><tr><th>ล็อต</th><th class="n">จำนวน</th><th class="n">¥/ชิ้น</th><th class="n">เรท</th><th class="n">ค่าส่งจีน</th><th class="n">ทุน/ชิ้น</th><th class="n">เหลือ</th></tr></thead>
+        <tbody>
+          <tr><td data-l="ล็อต">A · 2 ธ.ค.</td><td class="n" data-l="จำนวน">2</td><td class="n" data-l="¥/ชิ้น">45</td><td class="n" data-l="เรท">5.00</td><td class="n" data-l="ค่าส่งจีน">฿20</td><td class="n" data-l="ทุน/ชิ้น">฿235</td><td class="n" data-l="เหลือ">0</td></tr>
+          <tr><td data-l="ล็อต">B · 8 ธ.ค.</td><td class="n" data-l="จำนวน">5</td><td class="n" data-l="¥/ชิ้น">45</td><td class="n" data-l="เรท">5.20</td><td class="n" data-l="ค่าส่งจีน">฿25</td><td class="n" data-l="ทุน/ชิ้น">฿239</td><td class="n" data-l="เหลือ">4</td></tr>
+        </tbody>
+      </table></div>
+      <p class="foot">ตัวอย่าง: ลูกค้าซื้อ 3 ชิ้น ได้ของจาก A 2 ชิ้นและจาก B 1 ชิ้น ทุนรวม = 2×235 + 1×239 = ฿709 (ตัวเลขตัวอย่าง)</p>
+      <p>ล็อตที่ยังไม่ถูกตัดเลยแก้หรือลบได้ ล็อตที่ถูกตัดไปแล้วแก้ได้แค่โน้ต ถ้าต้องการปรับยอดเพราะของเสียหรือนับผิด ให้ใช้ "ปรับสต็อก" ซึ่งจะบันทึกเป็นอีกรายการพร้อมเหตุผล</p>
+    </div>
+    <div class="phones">
+      <div class="phone" aria-label="ตัวอย่างหน้าสต็อก แท็บพร้อมส่ง"><div class="screen">
+        <div class="sbar"><span>9:41</span><span>5G</span></div>
+        <div class="shead">สต็อก</div>
+        <div class="tabs"><span>Pre-order · 12</span><span class="on">พร้อมส่ง · 8</span></div>
+        <div class="rows">
+          <div class="prod"><span class="thumb m"></span><span><strong>พวงกุญแจหมีชมพู</strong><small><span class="pill rdy">เหลือ 4</span>ทุนล็อตถัดไป ฿239</small></span><span class="num"><strong>฿390</strong></span></div>
+          <div class="prod"><span class="thumb m"></span><span><strong>ตุ๊กตาแมวผ้าห่ม</strong><small><span class="pill gatebadge">เหลือ 1</span>ทุน ฿410</small></span><span class="num"><strong>฿690</strong></span></div>
+          <div class="prod"><span class="thumb"></span><span><strong>กิ๊บโบว์ซาติน</strong><small><span class="pill pre">หมด</span>มี pre-order ด้วย</small></span><span class="num"><strong>฿120</strong></span></div>
+        </div>
+        <div class="cta">+ เพิ่มของในสต็อก</div>
+      </div></div>
+      <div class="phone" aria-label="ตัวอย่างฟอร์มเพิ่มของในสต็อก"><div class="screen">
+        <div class="sbar"><span>9:41</span><span>5G</span></div>
+        <div class="shead">เพิ่มของในสต็อก</div>
+        <div class="sheet">
+          <div class="f"><label>สินค้า</label><div>พวงกุญแจหมีชมพู</div></div>
+          <div class="g2"><div class="f"><label>จำนวน</label><div>5</div></div><div class="f"><label>ทุน ¥ / ชิ้น</label><div>45</div></div></div>
+          <div class="g2"><div class="f"><label>เรท</label><div>5.20</div></div><div class="f"><label>ทุน ฿ / ชิ้น</label><div class="calc">234</div></div></div>
+          <div class="g2"><div class="f"><label>ค่าส่งจีน (ทั้งล็อต)</label><div>25</div></div><div class="f"><label>ราคาขาย</label><div>390</div></div></div>
+          <div class="f"><label>ทุนต่อชิ้น · กำไรต่อชิ้น</label><div class="calc">฿239 · ฿151</div></div>
+        </div>
+        <div class="cta">บันทึกล็อต</div>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt" id="order">
+  <div class="wrap two">
+    <div>
+      <h2>หน้าออเดอร์: บอกขั้นถัดไปเพียงปุ่มเดียว</h2>
+      <p>หน้ารายละเอียดออเดอร์เป็นรายการขั้น (stepper) ขั้นที่ทำแล้วพับเหลือสรุปบรรทัดเดียว ส่วนขั้นปัจจุบันกางฟอร์มสั้นๆ และมีปุ่มหลักปุ่มเดียวติดอยู่ล่างจอ</p>
+      <h3>ข้อมูลที่กรอกในแต่ละขั้น</h3>
+      <div class="tbl"><table class="stack">
+        <thead><tr><th>ขั้น</th><th>กรอก</th><th>เงื่อนไข / หมายเหตุ</th></tr></thead>
+        <tbody>
+          <tr><td data-l="ขั้น">ลูกค้าสั่ง</td><td data-l="กรอก">สินค้า (เลือกจากแท็บ Pre-order หรือพร้อมส่ง), จำนวน, ราคา, ส่วนลดท้ายบิล, ยอดมัดจำ, วิธีส่ง (ค่าเริ่มต้นคือลงทะเบียน), ห่อของขวัญ ☐, ที่อยู่ (ถ้ามี)</td><td data-l="หมายเหตุ">ของพร้อมส่งที่สต็อกไม่พอจะเพิ่มไม่ได้ ราคาดึงจากสินค้าแต่แก้ได้</td></tr>
+          <tr><td data-l="ขั้น">รับยอดโอน</td><td data-l="กรอก">ยอดที่รับ, หมายเหตุ (เช่น โอน KBank)</td><td data-l="หมายเหตุ">บันทึกได้หลายครั้ง สถานะการจ่ายคิดจากยอดรวม</td></tr>
+          <tr><td data-l="ขั้น">สั่งของ</td><td data-l="กรอก">ทุน ¥ ต่อชิ้นของแต่ละรายการ, เรท, ค่าส่งในจีน</td><td data-l="หมายเหตุ">ด่าน: ต้องมีที่อยู่และรับโอนแล้วอย่างน้อย 1 ครั้ง</td></tr>
+          <tr><td data-l="ขั้น">ของถึงไทย</td><td data-l="กรอก">ค่าขนส่งจีน → ไทย</td><td data-l="หมายเหตุ">ใส่ 0 ได้ถ้ายังไม่รู้ แล้วแก้ทีหลัง</td></tr>
+          <tr><td data-l="ขั้น">เลือกวิธีส่ง</td><td data-l="กรอก">ลงทะเบียน ฿0 / EMS ฿30 (แก้ได้) / Grab</td><td data-l="หมายเหตุ">Grab: ลูกค้าจ่ายค่าบริการปลายทาง ไม่เข้ายอดของร้าน</td></tr>
+          <tr><td data-l="ขั้น">เช็คยอดคงเหลือ</td><td data-l="กรอก">ยอดที่รับเพิ่ม</td><td data-l="หมายเหตุ">ขึ้นเฉพาะตอนขอมัดจำหรือยังจ่ายไม่ครบ แจ้งลูกค้าทาง LINE แอดมินพิมพ์เอง</td></tr>
+          <tr><td data-l="ขั้น">แพ็คของ</td><td data-l="กรอก">ติ๊กเช็คลิสต์: ของครบทุกรายการ, ห่อของขวัญแล้ว (ถ้าลูกค้าขอ ฟรี)</td><td data-l="หมายเหตุ">ด่าน (พร้อมส่ง): ต้องมีที่อยู่ ทุกออเดอร์ต้องไม่มียอดค้าง</td></tr>
+          <tr><td data-l="ขั้น">จัดส่ง</td><td data-l="กรอก">เลข tracking (ลงทะเบียน/EMS) หรือกด "ส่ง Grab แล้ว"</td><td data-l="หมายเหตุ">มีปุ่มคัดลอกเลข tracking ไว้วางในแชท</td></tr>
+          <tr><td data-l="ขั้น">ปิดออเดอร์</td><td data-l="กรอก">ไม่ต้องกรอก</td><td data-l="หมายเหตุ">ถ้ายังมีทุนช่องไหนว่าง ระบบจะเตือนก่อนปิด</td></tr>
+          <tr><td data-l="ขั้น">ยกเลิก (ก่อนส่งของ)</td><td data-l="กรอก">เหตุผล, ยอดคืนเงิน, ☐ เอาของ pre-order ที่สั่งแล้วเข้าสต็อก</td><td data-l="หมายเหตุ">ของพร้อมส่งคืนเข้าล็อตเดิม เงินที่ไม่คืนนับเป็นรายได้ ยกเลิกแล้วแก้ไม่ได้อีก</td></tr>
+        </tbody>
+      </table></div>
+      <div class="note">ออเดอร์ที่ปนทั้งสองแบบ: ของพร้อมส่งจะถูกจองตั้งแต่ขั้นแรก ส่วนขั้น "สั่งของ" ถามทุนเฉพาะรายการ pre-order</div>
+    </div>
+    <div class="phones">
+      <div class="phone" aria-label="ตัวอย่างหน้าออเดอร์ที่รอเช็คยอดคงเหลือ"><div class="screen">
+        <div class="sbar"><span>9:41</span><span>5G</span></div>
+        <div class="shead">ออเดอร์ · คุณมิ้นท์ <span class="tag pre" style="font-size:12px">Pre-order</span></div>
+        <div class="step done"><span class="dot">✓</span><span><strong>รับยอดโอน</strong><small>มัดจำ ฿500 · 3 ธ.ค.</small></span></div>
+        <div class="step done"><span class="dot">✓</span><span><strong>สั่งของ</strong><small>¥180 × 5.10 + ค่าส่งจีน ฿30</small></span></div>
+        <div class="step done"><span class="dot">✓</span><span><strong>ของถึงไทย</strong><small>ค่าขนส่ง ฿65</small></span></div>
+        <div class="step done"><span class="dot">✓</span><span><strong>วิธีส่ง</strong><small>EMS ฿30 · ห่อของขวัญ</small></span></div>
+        <div class="step cur"><span class="dot">6</span><span><strong>เช็คยอดคงเหลือ</strong><small>ลูกค้ายังค้าง ฿820</small></span></div>
+        <div class="step"><span class="dot">7</span><span><strong>แพ็คของ</strong></span></div>
+        <div class="money">
+          <div><span>สินค้า 2 รายการ</span><span class="num">฿1,390</span></div>
+          <div><span>ส่วนลด</span><span class="num">−฿100</span></div>
+          <div><span>ค่าส่ง EMS</span><span class="num">฿30</span></div>
+          <div class="tot"><span>ยอดรวม</span><span class="num">฿1,320</span></div>
+          <div><span>รับแล้ว</span><span class="num">฿500</span></div>
+          <div class="due"><span>ค้างชำระ</span><span class="num">฿820</span></div>
+        </div>
+        <div class="cta">บันทึกยอดที่รับเพิ่ม</div>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="address">
+  <div class="wrap two">
+    <div>
+      <h2>ที่อยู่: กดค้างที่ข้อความลูกค้าแล้วตั้งเป็นที่อยู่ได้เลย</h2>
+      <ul>
+        <li>ในหน้าแชท ถ้ากดค้างที่ข้อความลูกค้า (มือถือ) หรือคลิกขวา/hover แล้วกดปุ่ม ⋯ (คอม) จะมีเมนู <b>"ตั้งเป็นที่อยู่จัดส่ง"</b> และ "คัดลอก"</li>
+        <li>เมื่อเลือกแล้ว จะเปิด sheet ที่แยกชื่อ เบอร์ (หาเลข 10 หลัก) และที่อยู่ให้อัตโนมัติ แต่แก้ได้ทุกช่อง</li>
+        <li>ถ้าลูกค้าคนนี้มีออเดอร์ที่ยังไม่มีที่อยู่ 1 ออเดอร์ ระบบเลือกให้เลย ถ้ามีหลายออเดอร์ให้ติ๊กเลือก (ติ๊กได้หลายออเดอร์)</li>
+        <li>ที่อยู่ล่าสุดจะจำไว้กับลูกค้า ออเดอร์ถัดไปเติมให้อัตโนมัติ</li>
+        <li>ที่อยู่เป็นของแต่ละออเดอร์ (เก็บเป็นสำเนา) ถ้าลูกค้าย้ายบ้าน ออเดอร์เก่าจะไม่เปลี่ยนตาม</li>
+        <li>ถ้าไม่มีที่อยู่ ปุ่ม "สั่งของ" ใช้ไม่ได้ และมีลิงก์ "ไปเลือกจากแชท" ให้กด</li>
+      </ul>
+    </div>
+    <div class="phones">
+      <div class="phone" aria-label="ตัวอย่างเมนูกดค้างที่ข้อความในแชท"><div class="screen">
+        <div class="sbar"><span>9:41</span><span>5G</span></div>
+        <div class="shead">คุณมิ้นท์</div>
+        <div class="chat">
+          <div class="bub me">รบกวนแจ้งชื่อ ที่อยู่ และเบอร์โทรด้วยนะคะ</div>
+          <div class="bub held">มินตรา ใจดี 081-234-5678<br>99/9 ซ.สุขุมวิท 50 แขวงพระโขนง เขตคลองเตย กทม. 10110</div>
+          <div class="menu"><span>ตั้งเป็นที่อยู่จัดส่ง</span><span>คัดลอก</span><span>สร้างออเดอร์</span></div>
+        </div>
+      </div></div>
+    </div>
+  </div>
+  <p class="wrap foot">ชื่อ เบอร์ และที่อยู่ในตัวอย่างนี้เป็นข้อมูลสมมติ</p>
+</section>
+
+<section class="band alt" id="money">
+  <div class="wrap">
+    <h2>เงินและกำไร: ใช้สูตรเดียวกันทุกที่</h2>
+    <div class="tbl"><table>
+      <thead><tr><th>ค่า</th><th>สูตร</th></tr></thead>
+      <tbody>
+        <tr><td>ยอดสินค้า</td><td>Σ ราคาขาย × จำนวน</td></tr>
+        <tr><td>ยอดรวมที่ลูกค้าจ่าย</td><td>ยอดสินค้า − ส่วนลด + ค่าส่ง (EMS ฿30 / ลงทะเบียน ฿0 / Grab ฿0 เพราะเก็บปลายทาง)</td></tr>
+        <tr><td>รับแล้ว / ค้าง</td><td>Σ ยอดโอนทุกครั้ง / ยอดรวม − รับแล้ว</td></tr>
+        <tr><td>สถานะการจ่าย</td><td>ยังไม่จ่าย (0) · มัดจำ (0 &lt; รับ &lt; ยอดรวม) · จ่ายครบ (รับ ≥ ยอดรวม) ระบบคิดเอง ไม่ต้องเลือก</td></tr>
+        <tr><td>ทุนสินค้า pre-order</td><td>Σ (¥/ชิ้น × เรท × จำนวน) + ค่าส่งในจีน + ค่าขนส่งจีน → ไทย</td></tr>
+        <tr><td>ทุนสินค้าพร้อมส่ง</td><td>Σ ทุน/ชิ้นของล็อตที่ตัดไป (FIFO)</td></tr>
+        <tr><td>กำไรจริง</td><td>ยอดสินค้า − ส่วนลด − ทุนทั้งหมด (ค่าส่งที่เก็บจากลูกค้าถือเป็นเงินผ่านมือ ไม่นับเป็นกำไร)</td></tr>
+        <tr><td>กำไรคร่าวๆ</td><td>ราคาขาย − ทุนคร่าวๆ ของสินค้า pre-order ใช้โชว์ตอนสร้างออเดอร์เท่านั้น และหายไปเมื่อกรอกทุนจริงที่ขั้นสั่งของ</td></tr>
+      </tbody>
+    </table></div>
+    <p>รายงาน/Analytics นับกำไรเฉพาะออเดอร์ที่ทุนครบ ส่วนออเดอร์ที่ยังไม่สั่งของจะแสดงเป็น "รอทุน" แยกไว้</p>
+  </div>
+</section>
+
+<section class="band" id="data">
+  <div class="wrap">
+    <h2>ข้อมูลในฐานข้อมูล (ทำแล้ว)</h2>
+    <div class="tbl"><table class="stack">
+      <thead><tr><th>ตาราง</th><th>เปลี่ยนอะไร</th></tr></thead>
+      <tbody>
+        <tr><td data-l="ตาราง"><code>stock_products</code></td><td data-l="เปลี่ยน">เพิ่ม <code>is_preorder</code>, <code>is_ready</code>, <code>preorder_price</code>, <code>preorder_est_cost</code> ส่วน <code>price</code> คือราคาพร้อมส่ง จำนวนในสต็อกคิดจากผลรวมของล็อต</td></tr>
+        <tr><td data-l="ตาราง"><code>stock_lots</code> (ใหม่)</td><td data-l="เปลี่ยน">product_id, qty_in, qty_left, cost_rmb, rate, cost_thb, china_ship, unit_cost, sale_price, received_at, note</td></tr>
+        <tr><td data-l="ตาราง"><code>stock_moves</code> (ใหม่)</td><td data-l="เปลี่ยน">ทุกการตัดของจากล็อต: lot_id, order_id + line_index หรือเหตุผลการตัดสต็อก, qty, unit_cost ใช้คืนของเข้าล็อตเดิมตอนแก้หรือยกเลิกออเดอร์</td></tr>
+        <tr><td data-l="ตาราง"><code>orders.flow</code> (JSON ใหม่)</td><td data-l="เปลี่ยน">ขั้นปัจจุบัน, มัดจำที่ขอ, รายการรับเงิน/คืนเงิน, วิธีส่ง + ค่าส่ง, ห่อของขวัญ, ค่าส่งจีน, ค่าส่งจีน→ไทย, ที่อยู่ (ชื่อ เบอร์ ที่อยู่), ข้อมูลการยกเลิก ส่วนลดใช้ช่อง campaign discount เดิม</td></tr>
+        <tr><td data-l="ตาราง"><code>order_lines</code></td><td data-l="เปลี่ยน">ใช้ <code>fulfillment</code>, <code>product_id</code>, <code>cost_rmb</code> เดิม และเพิ่ม <code>est_cost</code> (ทุนคร่าวๆ ของ pre-order)</td></tr>
+        <tr><td data-l="ตาราง"><code>line_contacts</code></td><td data-l="เปลี่ยน">เพิ่ม <code>address</code> ที่อยู่ล่าสุดของลูกค้า ไว้เติมให้ออเดอร์ถัดไป</td></tr>
+      </tbody>
+    </table></div>
+    <p>เซิร์ฟเวอร์คำนวณเงินทั้งหมดเอง (ยอดรวม ค้างชำระ สถานะการจ่าย สถานะส่ง และกำไร) ตอนบันทึกทุกครั้ง หน้าแอปจึงไม่ต้องคิดเลขเอง</p>
+    <h3>ย้ายข้อมูลเดิม</h3>
+    <ul>
+      <li>สินค้าในสต็อกเดิมทั้งหมดได้ tag พร้อมส่ง และจำนวนที่มีอยู่กลายเป็นล็อตแรก (ทุน ¥ เดิม × เรทปัจจุบัน)</li>
+      <li>ออเดอร์เดิมไม่ถูกแก้ข้อมูล แอปแปลงสถานะเดิมเป็นขั้นใหม่ตอนแสดงผล และไม่ไปตัดสต็อกล็อตซ้ำ</li>
+      <li>ยอดโอนเดิม (bank_amount) กลายเป็นรายการรับเงิน 1 รายการ ส่วน campaign discount กลายเป็นส่วนลด</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band alt" id="ui">
+  <div class="wrap">
+    <h2>หน้าตา: ตามแนว ui-ux-pro-max แต่คงแบรนด์ Sweetie</h2>
+    <ul>
+      <li>สไตล์ Flat + Minimal สำหรับระบบสต็อก ใช้สีชมพู #dd5f86 และน้ำตาลโกโก้ของโลโก้ต่อ สีสถานะเป็นไฟจราจร: เขียว = พร้อม, เหลือง = ใกล้หมด/รอ, แดง = หมด/ค้าง และมีข้อความกำกับเสมอ ไม่ใช้สีอย่างเดียว</li>
+      <li>เปลี่ยนไอคอน emoji ในตัวกรองสถานะเป็น Lucide ทั้งหมด (ไอคอนชุดเดียว เส้นหนาเท่ากัน)</li>
+      <li>ปุ่มและแถวที่กดได้สูงอย่างน้อย 44px ห่างกัน ≥ 8px ตัวหนังสือ input 16px (iOS ไม่ซูม) ตัวเลขเงินใช้ tabular-nums ชิดขวา</li>
+      <li>ปุ่มหลักหน้าละ 1 ปุ่ม (ติดล่างจอ ไม่ทับ safe area) ส่วนฟอร์มของแต่ละขั้นเปิดเป็น bottom sheet</li>
+      <li>label มองเห็นเสมอ (ไม่ใช้ placeholder แทน) error อยู่ใต้ช่อง ระหว่างบันทึกให้ปุ่มขึ้น spinner และกดซ้ำไม่ได้ ถ้าออกโดยยังไม่บันทึกให้เตือน การลบต้องยืนยันหรือ undo ได้</li>
+      <li>แอนิเมชันใช้แค่ transform/opacity ขาเข้า 200ms ขาออก 140ms และปิดเมื่อเครื่องตั้ง reduced motion</li>
+      <li>โหลดเกิน 1 วินาทีให้แสดง skeleton แทน spinner ส่วนรูปสินค้าต้องกำหนดสัดส่วนไว้เพื่อไม่ให้หน้ากระโดด</li>
+      <li>ใช้ฟอนต์ไทยเดิม (Kanit หัวข้อ / Prompt เนื้อหา) เพราะคู่ฟอนต์ที่ skill แนะนำไม่มีภาษาไทย</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band" id="questions">
+  <div class="wrap">
+    <h2>สิ่งที่ตกลงแล้ว</h2>
+    <div class="q">
+      <div><strong>ห่อของขวัญ: ฟรี</strong>ติ๊กได้ตอนสร้างออเดอร์หรือขั้นเลือกวิธีส่ง และต้องติ๊ก "ห่อของขวัญแล้ว" ในเช็คลิสต์แพ็คของ</div>
+      <div><strong>แจ้งลูกค้าทาง LINE: แอดมินพิมพ์เอง</strong>ตอนนี้ยังไม่มีปุ่มส่งข้อความอัตโนมัติ มีแค่ปุ่มคัดลอกเลข tracking</div>
+      <div><strong>ออเดอร์ปนสองแบบ: รวมในออเดอร์เดียวได้</strong>ของพร้อมส่งตัดสต็อกทันที ส่วนขั้นสั่งของถามทุนเฉพาะรายการ pre-order</div>
+      <div><strong>ยกเลิก / คืนเงิน: มี</strong>ยกเลิกได้จนก่อนส่งของ คืนสต็อกพร้อมส่งเข้าล็อตเดิม บันทึกยอดคืนเงิน และเลือกเอาของ pre-order ที่สั่งแล้วเข้าสต็อกได้</div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>

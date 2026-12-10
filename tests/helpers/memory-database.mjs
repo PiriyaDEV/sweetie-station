@@ -1,7 +1,8 @@
-import { InsufficientStockError, stockDeltas, stockUsage } from '../../netlify/lib/database.mjs'
+import { InsufficientStockError, lotDemands, OrderCancelledError, restockLotsFor } from '../../netlify/lib/database.mjs'
+import { allocateFifo, settleOrder, stepRank } from '../../netlify/lib/order-flow.mjs'
 
 export function createMemoryDatabaseAdapter() {
-  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map() }
+  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [] }
   return {
     state,
     setAppState(snapshot) { state.snapshot = snapshot ? structuredClone(snapshot) : null },
@@ -27,15 +28,36 @@ export function createMemoryDatabaseAdapter() {
       let id = order.id || `memory-${state.orders.size + 1}`
       const key = `${sheetId}:${id}`
       const existing = state.orders.get(key)
+      if (existing?.flow?.cancelled) throw new OrderCancelledError()
+      const flow = order.flow ? { ...order.flow, ...(existing?.flow?.legacyStock ? { legacyStock: true } : {}) } : null
       const nextRow = existing?.sheetRow || Math.max(1, ...[...state.orders.values()].map((item) => item.sheetRow || 0)) + 1
-      const deltas = stockDeltas(stockUsage(existing?.lines ?? []), stockUsage(order.lines))
-      const short = deltas.filter(([productId, delta]) => state.products.has(productId) && state.products.get(productId).stock - delta < 0)
-        .map(([productId]) => ({ id: productId, name: state.products.get(productId).name, stock: state.products.get(productId).stock }))
+      // Same rule as the real database: give this order's units back, then take them again oldest lot first.
+      const lots = structuredClone([...state.lots.values()])
+      const lotById = new Map(lots.map((lot) => [lot.id, lot]))
+      for (const move of state.moves.filter((item) => item.orderId === id)) lotById.get(move.lotId).qtyLeft += move.qty
+      const moves = state.moves.filter((item) => item.orderId !== id)
+      const lotCosts = new Map()
+      const short = []
+      for (const demand of lotDemands(order.lines, flow)) {
+        const productLots = lots.filter((lot) => lot.productId === demand.productId && lot.qtyLeft > 0).sort((a, b) => a.receivedAt - b.receivedAt || a.seq - b.seq)
+        const { takes, short: missing } = allocateFifo(productLots, demand.qty)
+        if (missing > 0) { short.push({ id: demand.productId, name: state.products.get(demand.productId)?.name ?? demand.productId, stock: productLots.reduce((sum, lot) => sum + lot.qtyLeft, 0) }); continue }
+        for (const take of takes) { lotById.get(take.lotId).qtyLeft -= take.qty; moves.push({ lotId: take.lotId, productId: demand.productId, orderId: id, qty: take.qty, unitCost: take.unitCost }) }
+        lotCosts.set(demand.index, takes.reduce((sum, take) => sum + take.qty * take.unitCost, 0))
+      }
       if (short.length) throw new InsufficientStockError(short)
-      for (const [productId, delta] of deltas) { const product = state.products.get(productId); if (product) product.stock -= delta }
-      const lines = order.lines.map((line, index) => ({ ...structuredClone(line), row: line.row || nextRow + index }))
-      state.orders.set(key, { ...structuredClone(order), id, sheetRow: nextRow, lines })
-      return { orderId: id, rowNumbers: lines.map((line) => line.row) }
+      state.lots = new Map(lots.map((lot) => [lot.id, lot]))
+      state.moves = moves
+      let saved = flow ? settleOrder(order, flow, lotCosts) : order
+      if (flow?.cancelled?.restockPreorder && stepRank(flow.step) >= stepRank('purchased') && !flow.restockedLotIds?.length) {
+        const created = restockLotsFor(saved, Date.now())
+        for (const lot of created) state.lots.set(lot.id, { ...lot, qtyLeft: lot.qtyIn, seq: state.lots.size })
+        saved = { ...saved, flow: { ...saved.flow, restockedLotIds: created.map((lot) => lot.id) } }
+      }
+      const lines = saved.lines.map((line, index) => ({ ...structuredClone(line), row: line.row || nextRow + index }))
+      const stored = { ...structuredClone(saved), id, sheetRow: nextRow, lines }
+      state.orders.set(key, stored)
+      return { orderId: id, rowNumbers: lines.map((line) => line.row), order: structuredClone(stored) }
     },
     async createAppSheet({ name, kind, monthKey, year }) {
       const sheetId = `custom-${state.sheets.size + 1}`
@@ -97,14 +119,46 @@ export function createMemoryDatabaseAdapter() {
     async deletePushSubscription(endpoint) { state.pushSubscriptions.delete(endpoint) },
     async listPushSubscriptions() { return [...state.pushSubscriptions.values()].map((subscription) => structuredClone(subscription)) },
     async getOrCreateVapidKeys(generate) { state.vapidKeys ??= generate(); return { ...state.vapidKeys } },
-    async listProducts() { return [...state.products.values()].sort((a, b) => b.updatedAt - a.updatedAt).map((product) => structuredClone(product)) },
+    productView(product) {
+      const lots = [...state.lots.values()].filter((lot) => lot.productId === product.id).sort((a, b) => a.receivedAt - b.receivedAt || a.seq - b.seq)
+        .map(({ seq, ...lot }) => ({ ...structuredClone(lot), used: lot.qtyLeft !== lot.qtyIn || state.moves.some((move) => move.lotId === lot.id) }))
+      return { ...structuredClone(product), stock: lots.reduce((sum, lot) => sum + lot.qtyLeft, 0), lots }
+    },
+    async listProducts() { return [...state.products.values()].sort((a, b) => b.updatedAt - a.updatedAt).map((product) => this.productView(product)) },
+    async getProduct(id) { return state.products.has(id) ? this.productView(state.products.get(id)) : null },
     async saveProduct(product) {
       const now = Date.now()
-      const stored = { ...structuredClone(product), createdAt: state.products.get(product.id)?.createdAt ?? now, updatedAt: now }
-      state.products.set(product.id, stored)
-      return structuredClone(stored)
+      state.products.set(product.id, { ...structuredClone(product), createdAt: state.products.get(product.id)?.createdAt ?? now, updatedAt: now })
+      return this.getProduct(product.id)
     },
-    async deleteProduct(id) { return state.products.delete(id) },
+    async deleteProduct(id) {
+      for (const lot of [...state.lots.values()]) if (lot.productId === id) state.lots.delete(lot.id)
+      return state.products.delete(id)
+    },
+    async addStockLot(lot) {
+      const product = state.products.get(lot.productId)
+      if (!product) return null
+      state.lots.set(lot.id, { ...structuredClone(lot), qtyLeft: lot.qtyIn, seq: state.lots.size })
+      Object.assign(product, { isReady: true, price: lot.salePrice ?? product.price, updatedAt: Date.now() })
+      return this.getProduct(lot.productId)
+    },
+    async deleteStockLot(lotId) {
+      const lot = state.lots.get(lotId)
+      if (!lot) return null
+      if (lot.qtyLeft !== lot.qtyIn || state.moves.some((move) => move.lotId === lotId)) return 'in_use'
+      state.lots.delete(lotId)
+      return this.getProduct(lot.productId)
+    },
+    async removeStock(productId, qty, reason) {
+      const lots = [...state.lots.values()].filter((lot) => lot.productId === productId && lot.qtyLeft > 0).sort((a, b) => a.receivedAt - b.receivedAt || a.seq - b.seq)
+      const { takes, short } = allocateFifo(lots, qty)
+      if (short > 0) throw new InsufficientStockError([{ id: productId, name: state.products.get(productId)?.name ?? productId, stock: lots.reduce((sum, lot) => sum + lot.qtyLeft, 0) }])
+      for (const take of takes) { state.lots.get(take.lotId).qtyLeft -= take.qty; state.moves.push({ lotId: take.lotId, productId, orderId: null, qty: take.qty, unitCost: take.unitCost, reason }) }
+      return this.getProduct(productId)
+    },
+    async saveContactAddress(lineUserId, address) {
+      state.contacts.set(lineUserId, { lineUserId, displayName: '', pictureUrl: '', ...state.contacts.get(lineUserId), address: structuredClone(address) })
+    },
     async listAppSheets() { return [...state.sheets.values()].map((sheet) => structuredClone(sheet)) },
   }
 }

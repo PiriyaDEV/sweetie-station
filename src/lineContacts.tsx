@@ -8,7 +8,7 @@ export function normalizeLineName(name: string) {
   return name.normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]/gu, '')
 }
 
-export type LineContact = { lineUserId: string; displayName: string; pictureUrl: string; updatedAt: number }
+export type LineContact = { lineUserId: string; displayName: string; pictureUrl: string; updatedAt: number; address?: { name: string; phone: string; text: string } | null }
 
 type LineContactsState = { contacts: LineContact[]; loading: boolean; knownNames: string[] }
 const LineContactsContext = createContext<LineContactsState>({ contacts: [], loading: false, knownNames: [] })

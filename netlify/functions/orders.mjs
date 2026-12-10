@@ -1,5 +1,6 @@
 import { getSessionSecret, hasValidSession, jsonResponse, sessionCookie, createSessionToken, sameOriginRequest } from '../lib/session.mjs'
-import { InsufficientStockError, upsertOrder } from '../lib/database.mjs'
+import { InsufficientStockError, OrderCancelledError, upsertOrder } from '../lib/database.mjs'
+import { sanitizeFlow } from '../lib/order-flow.mjs'
 
 const MAX_ORDER_BYTES = 5 * 1024 * 1024
 
@@ -33,17 +34,21 @@ export default async function handler(request) {
     return jsonResponse(400, { error: 'A database sheet ID and at least one order item are required.' }, headers)
   }
 
-  // A ready-to-ship item is already in hand, so its cost must be known now. Preorder costs come when they are bought.
-  const readyWithoutCost = body.order.lines.filter((line) => isRecord(line) && line.fulfillment === 'ready' && (line.costRMB === null || line.costRMB === undefined || line.costRMB === ''))
+  // Ready-to-ship items not picked from stock have no lot to cost them, so their cost must be given now.
+  const readyWithoutCost = body.order.lines.filter((line) => isRecord(line) && line.fulfillment === 'ready' && !line.productId && (line.costRMB === null || line.costRMB === undefined || line.costRMB === ''))
   if (readyWithoutCost.length) return jsonResponse(400, { error: 'Ready-to-ship items need a cost.', code: 'ready_cost_required' }, headers)
   if (body.order.trackingNo !== undefined && (typeof body.order.trackingNo !== 'string' || body.order.trackingNo.length > 120)) return jsonResponse(400, { error: 'Invalid tracking number.' }, headers)
+  const flow = sanitizeFlow(body.order.flow)
+  if (typeof flow === 'string') return jsonResponse(400, { error: flow, code: 'invalid_flow' }, headers)
+  body.order.flow = flow
 
   try {
     const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)
   } catch (error) {
+    if (error instanceof OrderCancelledError) return jsonResponse(409, { error: error.message, code: 'order_cancelled' }, headers)
     if (error instanceof InsufficientStockError) return jsonResponse(409, { error: error.message, code: 'insufficient_stock', products: error.products }, headers)
-    const message = error instanceof Error ? error.message : 'Could not save the order to Netlify Database.'
+    const message = error instanceof Error ? error.message : 'Could not save the order.'
     const status = /not found|does not exist|too large|at least one/i.test(message) ? 400 : 500
     return jsonResponse(status, { error: message }, headers)
   }

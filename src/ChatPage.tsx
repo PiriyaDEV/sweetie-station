@@ -1,12 +1,18 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlertCircle, ChevronLeft, ChevronRight, Clock3, FileText, LoaderCircle, MapPin, MessageCircle, MessageSquareText, RefreshCw, RotateCw, Search, SendHorizontal, ShoppingBag, Trash2, X } from 'lucide-react'
+import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Clock3, Copy, FileText, LoaderCircle, MapPin, MessageCircle, MessageSquareText, MoreHorizontal, PackagePlus, RefreshCw, RotateCw, Search, SendHorizontal, ShoppingBag, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import sweetieAvatar from './assets/sweetie-avatar.webp'
 import { chatContentUrl, formatBaht, useChat, useChatThread, type ChatContact, type ChatMessage, type ChatThread } from './chat'
 import { normalizeLineName } from './lineContacts'
 import { NotificationPrompt } from './PushSettings'
-import type { SheetOrder } from './sheet'
+import type { OrderAddress, SheetOrder } from './sheet'
+import { AddressFields } from './OrderSteps'
+import { imageToDataUrl } from './imageData'
+import { ProductDialog } from './ProductsPage'
+import { useProducts } from './products'
+import { flowOf, parseAddress, stepRank } from './orderFlow'
+import { useDialogAccessibility } from './ui/hooks'
 import { BottomNavigation, ScreenHeader, SkeletonLine } from './ui/components'
 
 /** An order from any sheet, with what the chat screen needs to show and link it. */
@@ -318,6 +324,93 @@ function dayLabel(timestamp: number, language: string, t: (key: string) => strin
   return date.toLocaleDateString(language, { weekday: 'short', day: 'numeric', month: 'short', year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric' })
 }
 
+function imageSource(message: ChatMessage) {
+  const payload = (message.payload ?? {}) as Record<string, unknown>
+  return (typeof payload.previewImageUrl === 'string' && payload.previewImageUrl) || chatContentUrl(message.messageId)
+}
+
+/** A customer message: long press (or right click, or the ⋯ button on a computer) opens its actions. */
+function PressableMessage({ onMenu, label, children }: { onMenu: () => void; label: string; children: ReactNode }) {
+  const press = useLongPress(onMenu)
+  const { consumeLongPress, ...handlers } = press
+  return (
+    <div className="chat-pressable" {...handlers} onClickCapture={(event) => { if (consumeLongPress()) { event.preventDefault(); event.stopPropagation() } }}>
+      {children}
+      <button type="button" className="chat-message-more" aria-label={label} onClick={onMenu}><MoreHorizontal size={16} /></button>
+    </div>
+  )
+}
+
+function ActionSheet({ title, onClose, children, labelId }: { title: string; onClose: () => void; children: ReactNode; labelId: string }) {
+  const { t } = useTranslation()
+  const ref = useRef<HTMLElement | null>(null)
+  useDialogAccessibility(ref, onClose)
+  return (
+    <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section className="create-order-modal action-sheet" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={labelId}>
+        <header className="modal-header">
+          <div><h2 id={labelId}>{title}</h2></div>
+          <button type="button" className="modal-close" data-dialog-initial-focus onClick={onClose} aria-label={t('stock.close')}><X size={20} /></button>
+        </header>
+        {children}
+      </section>
+    </div>
+  )
+}
+
+/** Sets a customer's message as the delivery address of one or more of their open orders. */
+function AddressFromMessage({ message, orders, onClose, onSave }: { message: ChatMessage; orders: ChatOrderRef[]; onClose: () => void; onSave: (refs: ChatOrderRef[], address: OrderAddress) => Promise<void> }) {
+  const { t } = useTranslation()
+  const open = orders.filter(({ order }) => { const flow = flowOf(order); return !flow.cancelled && stepRank(flow.step) < stepRank('shipped') })
+  const [address, setAddress] = useState<OrderAddress>(() => parseAddress(message.text))
+  const [picked, setPicked] = useState<string[]>(() => {
+    const missing = open.filter(({ order }) => !flowOf(order).address?.text)
+    return (missing.length ? missing : open.slice(0, 1)).map(({ order }) => order.id)
+  })
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const save = async () => {
+    if (saving || !address.text.trim()) return
+    setSaving(true)
+    setError('')
+    try {
+      await onSave(open.filter(({ order }) => picked.includes(order.id)), { name: address.name.trim(), phone: address.phone.trim(), text: address.text.trim() })
+      onClose()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : t('address.saveError'))
+    } finally {
+      setSaving(false)
+    }
+  }
+  return (
+    <ActionSheet title={t('address.fromChat')} onClose={() => { if (!saving) onClose() }} labelId="address-from-chat">
+      <div className="order-form stock-form">
+        <p className="stock-hint">{t('address.checkParsed')}</p>
+        <AddressFields value={address} onChange={setAddress} />
+        <fieldset className="address-orders">
+          <legend className="field-label">{t('address.forOrders')}</legend>
+          {open.length === 0 && <p className="stock-hint">{t('address.noOpenOrders')}</p>}
+          {open.map(({ sheetId, sheetLabel, order }) => {
+            const has = flowOf(order).address?.text
+            return (
+              <label key={`${sheetId}-${order.id}`} className="check-row">
+                <input type="checkbox" checked={picked.includes(order.id)} onChange={(event) => setPicked((current) => event.target.checked ? [...current, order.id] : current.filter((id) => id !== order.id))} />
+                <span><strong>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || order.lineName}</strong><small>{sheetLabel} · {formatBaht(order.totalSales)} ฿{has ? ` · ${t('address.replaces')}` : ''}</small></span>
+              </label>
+            )
+          })}
+        </fieldset>
+        <p className="stock-hint">{t('address.remembered')}</p>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        <footer className="modal-actions stock-actions">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={saving}>{t('createOrder.cancel')}</button>
+          <button type="button" className="btn btn-primary" onClick={() => void save()} disabled={saving || !address.text.trim()}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />}{picked.length ? t('address.saveToOrders', { count: picked.length }) : t('address.saveToCustomer')}</button>
+        </footer>
+      </div>
+    </ActionSheet>
+  )
+}
+
 function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
@@ -352,10 +445,12 @@ function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
   )
 }
 
-export function ChatThreadPage({ userId, orders, onCreateOrder }: {
+export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: {
   userId: string
   orders: ChatOrderRef[]
   onCreateOrder: (contact: ChatContact) => void
+  /** Saves an address taken from a message to the chosen orders and to the customer. */
+  onSetAddress: (refs: ChatOrderRef[], address: OrderAddress) => Promise<void>
 }) {
   const { t, i18n } = useTranslation()
   const language = i18n.resolvedLanguage ?? 'th'
@@ -367,10 +462,33 @@ export function ChatThreadPage({ userId, orders, onCreateOrder }: {
   const [draft, setDraft] = useState('')
   const [quickOpen, setQuickOpen] = useState(false)
   const [previewImage, setPreviewImage] = useState('')
+  const [menuMessage, setMenuMessage] = useState<ChatMessage | null>(null)
+  const [addressMessage, setAddressMessage] = useState<ChatMessage | null>(null)
+  const [productImage, setProductImage] = useState<string | null>(null)
+  const [preparingProduct, setPreparingProduct] = useState(false)
+  const { save: saveProduct } = useProducts()
+  const [toast, setToast] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const stickToBottom = useRef(true)
   const olderAnchor = useRef<number | null>(null)
+
+  const showToast = (text: string) => { setToast(text); window.setTimeout(() => setToast(''), 2500) }
+  /** Turns a customer's photo into a new product: the photo is downscaled the same way as an uploaded one. */
+  const productFromImage = async (message: ChatMessage) => {
+    setMenuMessage(null)
+    setPreparingProduct(true)
+    try {
+      const response = await fetch(chatContentUrl(message.messageId), { credentials: 'include' })
+      if (!response.ok) throw new Error('image')
+      const blob = await response.blob()
+      setProductImage(await imageToDataUrl(new File([blob], 'chat-image', { type: blob.type || 'image/jpeg' })))
+    } catch {
+      showToast(t('chat.productImageError'))
+    } finally {
+      setPreparingProduct(false)
+    }
+  }
 
   const customerOrders = useMemo(() => {
     const nameKey = normalizeLineName(contact.displayName)
@@ -461,9 +579,13 @@ export function ChatThreadPage({ userId, orders, onCreateOrder }: {
                 <Fragment key={message.messageId}>
                   {newDay && <li className="chat-day-divider"><span>{dayLabel(message.timestamp, language, t)}</span></li>}
                   <li className={`chat-message ${mine ? 'mine' : 'theirs'}${message.pending ? ' pending' : ''}${message.failed ? ' failed' : ''}`}>
-                    <div className={`chat-bubble${media ? ' media' : ''}`}>
-                      <MessageBody message={message} onOpenImage={setPreviewImage} />
-                    </div>
+                    {!mine && !message.unsent && ((message.type === 'text' && message.text) || message.type === 'image')
+                      ? <PressableMessage onMenu={() => setMenuMessage(message)} label={t('chat.messageActions')}>
+                        <div className={`chat-bubble${media ? ' media' : ''}`}><MessageBody message={message} onOpenImage={setPreviewImage} /></div>
+                      </PressableMessage>
+                      : <div className={`chat-bubble${media ? ' media' : ''}`}>
+                        <MessageBody message={message} onOpenImage={setPreviewImage} />
+                      </div>}
                     <div className="chat-message-meta">
                       {message.pending ? <span className="chat-sending"><LoaderCircle size={11} className="animate-spin" />{t('chat.sending')}</span>
                         : <time dateTime={new Date(message.timestamp).toISOString()}>{new Date(message.timestamp).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>}
@@ -496,6 +618,24 @@ export function ChatThreadPage({ userId, orders, onCreateOrder }: {
         </form>
       </div>
 
+      {menuMessage && <ActionSheet title={t('chat.messageActions')} onClose={() => setMenuMessage(null)} labelId="chat-message-menu">
+        {menuMessage.type === 'image'
+          ? <img className="action-sheet-image" src={imageSource(menuMessage)} alt="" />
+          : <blockquote className="action-sheet-quote">{menuMessage.text}</blockquote>}
+        <div className="action-sheet-list">
+          {menuMessage.type === 'image'
+            ? <button type="button" className="primary" onClick={() => void productFromImage(menuMessage)}><PackagePlus size={18} />{t('chat.productFromImage')}</button>
+            : <>
+              <button type="button" className="primary" onClick={() => { setAddressMessage(menuMessage); setMenuMessage(null) }}><MapPin size={18} />{t('address.setFromMessage')}</button>
+              <button type="button" onClick={() => { void navigator.clipboard?.writeText(menuMessage.text).then(() => showToast(t('steps.copied'))); setMenuMessage(null) }}><Copy size={18} />{t('progress.copy')}</button>
+            </>}
+          <button type="button" onClick={() => { setMenuMessage(null); onCreateOrder(contact) }}><ShoppingBag size={18} />{t('chat.createOrder')}</button>
+        </div>
+      </ActionSheet>}
+      {preparingProduct && <p className="app-toast app-toast-busy" role="status"><LoaderCircle size={15} className="animate-spin" />{t('createOrder.preparingImage')}</p>}
+      {productImage !== null && <ProductDialog tab="all" initial={{ image: productImage }} onClose={() => setProductImage(null)} onSave={async (input) => { const saved = await saveProduct(input); showToast(t('chat.productSaved', { name: saved.name })); return saved }} />}
+      {addressMessage && <AddressFromMessage message={addressMessage} orders={customerOrders} onClose={() => setAddressMessage(null)} onSave={async (refs, address) => { await onSetAddress(refs, address); setToast(t('address.saved')); window.setTimeout(() => setToast(''), 2500) }} />}
+      {toast && <p className="app-toast" role="status">{toast}</p>}
       {previewImage && <div className="modal-backdrop image-preview-backdrop" role="dialog" aria-modal="true" aria-label={t('chat.preview.image')} onClick={() => setPreviewImage('')}>
         <button type="button" className="modal-close image-preview-close" aria-label={t('chat.closeImage')} onClick={() => setPreviewImage('')}><X size={20} /></button>
         <img className="chat-image-full" src={previewImage} alt="" />

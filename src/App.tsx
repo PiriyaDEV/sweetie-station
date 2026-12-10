@@ -2,9 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import {
   CalendarDays,
   Clock3,
-  PackageCheck,
-  Truck,
-  Wallet,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -35,16 +32,22 @@ import type { TFunction } from 'i18next'
 import sweetieLogo from './assets/sweetie-logo.webp'
 import { LineAvatar, LineContactsProvider, LineNameField } from './lineContacts'
 import ImagePage from './ImagePage'
+import ManagePage from './ManagePage'
 import { imageToDataUrl } from './imageData'
 import { useProducts, type StockProduct } from './products'
 import { ProductsPage } from './ProductsPage'
 import { NotificationSettings } from './PushSettings'
 import { buildOrderSummaryMessage, ChatProvider, type ChatContact } from './chat'
 import { ChatInboxPage, ChatThreadPage, type ChatOrderRef } from './ChatPage'
-import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge } from './ui/components'
+import { AddressFields, OrderSteps, ShipMethodPicker } from './OrderSteps'
+import { estimatedProfit, flowOf, newPaymentId, orderMoney } from './orderFlow'
+import { useLineContacts } from './lineContacts'
+import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge, StatusFilterIcon } from './ui/components'
 import { Dropdown } from './ui/Dropdown'
 import { useDialogAccessibility } from './ui/hooks'
-import { orderMatchesStatus, paymentStatusLabel, SHIPPING_STATUSES, shippingStatusLabel, statusFilterEmoji, statusFilterLabel, STATUS_FILTERS } from './ui/status'
+import { confirmDiscard } from './ui/confirm'
+import { ConfirmHost } from './ui/ConfirmHost'
+import { orderMatchesStatus, paymentStatusLabel, shippingStatusLabel, statusFilterLabel, STATUS_FILTERS } from './ui/status'
 
 const AnalyticsChart = lazy(() => import('./AnalyticsChart'))
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
@@ -60,6 +63,8 @@ import {
   type SheetOrder,
   type SheetOrderLine,
   type MonthlyExpense,
+  type OrderAddress,
+  type OrderFlow,
 } from './sheet'
 
 type DraftLine = {
@@ -84,6 +89,10 @@ type DraftLine = {
   /** Stock product this item was picked from; saving the order takes it out of stock. */
   productId?: string
   fulfillment: 'ready' | 'preorder'
+  /** Rough preorder cost per unit from the product, for an estimated profit until the real cost is known. */
+  unitEstCost?: number | null
+  /** True once the admin chose to type in an item that is not in stock. */
+  manual?: boolean
 }
 
 type OrderDraft = {
@@ -98,6 +107,9 @@ type OrderDraft = {
   shippingStatus: string
   trackingNo: string
   lines: DraftLine[]
+  flow: OrderFlow
+  /** Money already received when a new order is created; becomes its first payment. */
+  firstPayment: string
 }
 
 const LOCAL_ORDERS_KEY = 'sweetie-local-orders-v1'
@@ -369,6 +381,12 @@ function sheetTitle(sheet: SheetDefinition, t: (key: string) => string) {
   return sheet.customName || t(sheet.titleKey)
 }
 
+/** Sheet name with its year, without repeating a year the name already has. */
+function sheetTitleWithYear(sheet: SheetDefinition, t: (key: string) => string) {
+  const title = sheetTitle(sheet, t)
+  return title.includes(String(sheet.year)) ? title : `${title} · ${sheet.year}`
+}
+
 const translatedFieldLabels: Record<string, string> = {
   'ส่วนลด': 'detailFields.discount',
   'ราคาจีน': 'detailFields.chinaPrice',
@@ -402,6 +420,7 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
   onLogout: () => void
 }) {
   const { i18n, t } = useTranslation()
+  const navigate = useNavigate()
   const language = i18n.resolvedLanguage ?? 'en'
   const today = getCurrentDate()
   const [rangeTo, setRangeTo] = useState(() => formatDateInputValue(today))
@@ -425,7 +444,7 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
 
   return (
     <section className="app-screen settings-screen" aria-label={t('settings.title')}>
-      <ScreenHeader />
+      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('nav.settings')} />
       <div className="screen-surface">
         <div className="surface-scroll">
           <div className="settings-brand"><img src={sweetieLogo} alt="" /><div><strong>Sweetie Station</strong><span>{t('settings.subtitle')}</span></div></div>
@@ -609,9 +628,9 @@ function CreateSheetDialog({ onClose, onCreate }: {
   const [creating, setCreating] = useState(false)
   const dialogRef = useRef<HTMLElement | null>(null)
   const initialDraftSnapshot = useRef(JSON.stringify({ name, kind, monthKey, year }))
-  const requestClose = () => {
+  const requestClose = async () => {
     if (creating) return
-    if (JSON.stringify({ name, kind, monthKey, year }) !== initialDraftSnapshot.current && !window.confirm(t('createSheet.discardUnsaved'))) return
+    if (JSON.stringify({ name, kind, monthKey, year }) !== initialDraftSnapshot.current && !await confirmDiscard(t('createSheet.discardUnsaved'))) return
     onClose()
   }
   useDialogAccessibility(dialogRef, requestClose)
@@ -654,11 +673,8 @@ function CreateSheetDialog({ onClose, onCreate }: {
             <strong>{previewName}</strong>
             <small>{t(`sheets.${monthKey}`)} {year || now.getFullYear()}</small>
           </section>
-          <p className="create-sheet-destination">{t('createSheet.destination')}</p>
-          <p className="local-save-note">{t('createSheet.localOnly')}</p>
           {error && <p className="form-error" role="alert">{error}</p>}
           <footer className="modal-actions">
-            <button type="button" className="cancel-order-button btn btn-ghost" onClick={requestClose} disabled={creating}>{t('createOrder.cancel')}</button>
             <button type="submit" className="save-order-button btn btn-primary" disabled={creating}>{creating ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />} {creating ? t('createSheet.creating') : t('createSheet.create')}</button>
           </footer>
         </form>
@@ -859,6 +875,17 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
   </>
 }
 
+type PersistOrder = (sheetId: string, order: SheetOrder, originalOrder?: SheetOrder) => Promise<{ sheetId: string; order: SheetOrder }>
+
+/** Remembers a customer's latest delivery address on their LINE contact, for their next order. */
+async function saveContactAddress(lineUserId: string, address: OrderAddress) {
+  try {
+    await fetch('/api/line-contacts', { method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lineUserId, address }) })
+  } catch {
+    // The order keeps its address either way; this only pre-fills the next order.
+  }
+}
+
 function getDefaultDay(_sheet: SheetDefinition) {
   const now = new Date()
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
@@ -875,6 +902,8 @@ function emptyDraft(sheet: SheetDefinition, exchangeRate: number): OrderDraft {
   return {
     lineName: '', lineUserId: '', customerName: '', day: getDefaultDay(sheet), exchangeRate: String(exchangeRate),
     isCampaign: false, campaignDiscount: '', paymentStatus: '', shippingStatus: '', trackingNo: '', lines: [emptyDraftLine()],
+    flow: { v: 2, step: 'ordered', depositRequired: 0, payments: [], shipMethod: 'registered', shipFee: 0, giftWrap: false, chinaShip: null, intlShip: null, address: null, cancelled: null },
+    firstPayment: '',
   }
 }
 
@@ -903,6 +932,8 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
     paymentStatus: order.paymentStatus,
     shippingStatus: order.shippingStatus,
     trackingNo: order.trackingNo ?? '',
+    flow: flowOf(order),
+    firstPayment: '',
     lines: order.lines.map((line) => ({
       itemName: line.itemName,
       quantity: String(line.quantity || 1),
@@ -922,6 +953,8 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
       originalExchangeRate: order.exchangeRate ?? defaultExchangeRate,
       productId: line.productId,
       fulfillment: line.fulfillment === 'ready' ? 'ready' : 'preorder',
+      unitEstCost: line.estCost == null ? null : line.estCost / Math.max(1, line.quantity || 1),
+      unitPrice: line.productId ? line.salePrice / Math.max(1, line.quantity || 1) : undefined,
     })),
   }
 }
@@ -960,8 +993,8 @@ function CreateOrderDialog({
   const initialDraftSnapshot = useRef(JSON.stringify(draft))
   const dialogRef = useRef<HTMLElement | null>(null)
   const [openPicker, setOpenPicker] = useState<number | null>(null)
-  const [stockPicker, setStockPicker] = useState<number | null>(null)
-  const [stockQuery, setStockQuery] = useState('')
+  const [lineQueries, setLineQueries] = useState<Record<number, string>>({})
+  const { contacts } = useLineContacts()
   const [accountQuery, setAccountQuery] = useState('')
   const [accountError, setAccountError] = useState(false)
   const { products: stockProducts, loading: stockLoading } = useProducts()
@@ -976,11 +1009,17 @@ function CreateOrderDialog({
   const formRef = useRef<HTMLFormElement>(null)
   const exchangeRate = Number(draft.exchangeRate) || defaultExchangeRate
   const grossSales = draft.lines.reduce((sum, line) => sum + (Number(line.salePrice) || 0), 0)
-  const campaignDiscount = draft.isCampaign ? Math.min(grossSales, Math.max(0, Number(draft.campaignDiscount) || 0)) : 0
+  const campaignDiscount = Math.min(grossSales, Math.max(0, Number(draft.campaignDiscount) || 0))
   const netSales = Math.max(0, grossSales - campaignDiscount)
-  const amountPaid = draft.lines.reduce((sum, line) => sum + (Number(line.bankAmount) || 0), 0)
-  const orderDepositDue = Math.max(0, netSales - amountPaid)
-  const automaticPaymentStatus = netSales > 0 && amountPaid >= netSales ? 'จ่ายเต็ม' : amountPaid > 0 ? 'มัดจำ' : 'ยังไม่ได้ชำระ'
+  const shipFee = draft.flow.shipMethod === 'grab' ? 0 : draft.flow.shipFee
+  const amountPaid = draft.flow.payments.reduce((sum, payment) => sum + payment.amount, 0) + (Number(draft.firstPayment) || 0)
+  const orderDepositDue = Math.max(0, netSales + shipFee - amountPaid)
+  const updateFlow = (change: Partial<OrderFlow>) => setDraft((current) => ({ ...current, flow: { ...current.flow, ...change } }))
+  const contactAddress = contacts.find((contact) => contact.lineUserId && contact.lineUserId === draft.lineUserId)?.address
+  // A new order starts with the customer's last delivery address.
+  useEffect(() => {
+    if (isCreate && contactAddress?.text) setDraft((current) => current.flow.address ? current : { ...current, flow: { ...current.flow, address: contactAddress } })
+  }, [contactAddress, isCreate])
 
   const updateField = <K extends keyof OrderDraft>(key: K, value: OrderDraft[K]) => setDraft((current) => ({ ...current, [key]: value }))
   const updateLine = (index: number, key: keyof DraftLine, value: string) => {
@@ -996,10 +1035,10 @@ function CreateOrderDialog({
     }))
   }
 
-  const pickProduct = (index: number, product: StockProduct) => {
+  const pickProduct = (index: number, product: StockProduct, mode: 'ready' | 'preorder') => {
+    const unitPrice = mode === 'ready' ? product.price : product.preorderPrice ?? 0
     setDraft((current) => ({
       ...current,
-      paymentStatus: '',
       lines: current.lines.map((line, lineIndex) => lineIndex === index ? {
         ...line,
         itemName: product.name,
@@ -1007,15 +1046,18 @@ function CreateOrderDialog({
         images: product.image ? [product.image] : [],
         imageName: '',
         imageIsNew: false,
-        unitPrice: product.price,
+        unitPrice,
         productId: product.id,
-        fulfillment: 'ready',
-        salePrice: String(product.price * (Number(line.quantity) || 1)),
-        costRMB: product.costRMB == null ? line.costRMB : String(product.costRMB),
+        fulfillment: mode,
+        salePrice: String(unitPrice * (Number(line.quantity) || 1)),
+        costRMB: '',
+        unitEstCost: mode === 'preorder' ? product.preorderEstCost : null,
       } : line),
     }))
-    setStockPicker(null)
+    setLineQueries((current) => ({ ...current, [index]: '' }))
   }
+  const resetLine = (index: number) => setDraft((current) => ({ ...current, lines: current.lines.map((line, lineIndex) => lineIndex === index ? { ...emptyDraftLine(), quantity: line.quantity } : line) }))
+  const typeNewItem = (index: number, name: string) => setDraft((current) => ({ ...current, lines: current.lines.map((line, lineIndex) => lineIndex === index ? { ...line, manual: true, itemName: name.trim() } : line) }))
 
   const handleFile = async (index: number, file?: File) => {
     if (!file) return
@@ -1035,9 +1077,9 @@ function CreateOrderDialog({
     }
   }
 
-  const requestClose = () => {
+  const requestClose = async () => {
     if (saving) return
-    if (JSON.stringify(draft) !== initialDraftSnapshot.current && !window.confirm(t('createOrder.discardUnsaved'))) return
+    if (JSON.stringify(draft) !== initialDraftSnapshot.current && !await confirmDiscard(t('createOrder.discardUnsaved'))) return
     onClose()
   }
   useDialogAccessibility(dialogRef, requestClose)
@@ -1163,77 +1205,105 @@ function CreateOrderDialog({
           <div className="form-section-heading"><h3>{t('detail.items')}</h3>{imageChoices.length > 0 && <span>{t('createOrder.monthOnlyImages', { month: sheetTitle(sheet, t) })}</span>}</div>
 
           {draft.lines.map((line, index) => {
-            const costRequired = line.fulfillment === 'ready'
+            const fromStock = line.fulfillment === 'ready' && Boolean(line.productId)
+            const costRequired = line.fulfillment === 'ready' && !line.productId
+            const showCost = costRequired || (line.fulfillment === 'preorder' && (Boolean(line.costRMB.trim()) || !isCreate && draft.flow.step !== 'ordered'))
             const price = Number(line.salePrice) || 0
-            const paid = Number(line.bankAmount) || 0
             const costRMB = Number(line.costRMB) || 0
             const costTHB = costRMB * exchangeRate * (Number(line.quantity) || 1)
-            const depositDue = Math.max(0, price - paid)
-            const previewProfit = line.costRMB.trim() && line.salePrice.trim() ? price - costTHB : null
+            const estCost = line.fulfillment === 'preorder' && line.unitEstCost != null ? line.unitEstCost * (Number(line.quantity) || 1) : null
+            const previewProfit = line.costRMB.trim() && line.salePrice.trim() ? price - costTHB : estCost !== null && line.salePrice.trim() ? price - estCost : null
             return (
               <section className="draft-line-card" key={index}>
                 <div className="draft-line-heading"><strong>{t('createOrder.itemNumber', { number: index + 1 })}</strong>{draft.lines.length > 1 && <button type="button" className="remove-line" onClick={() => setDraft((current) => ({ ...current, paymentStatus: '', lines: current.lines.filter((_, lineIndex) => lineIndex !== index) }))}>{t('createOrder.remove')}</button>}</div>
-                <div className="image-source-row image-source-row-first">
-                  <button type="button" className="choose-stock-button btn btn-primary btn-sm" onClick={() => { setStockPicker(stockPicker === index ? null : index); setStockQuery(''); setOpenPicker(null) }}>
-                    <Package size={16} /> {t('createOrder.chooseFromStock')}
-                  </button>
-                  <label className="upload-image-button btn btn-outline btn-sm">
-                    {uploadingImageIndex === index ? <LoaderCircle size={16} className="animate-spin" /> : <ImagePlus size={16} />} {uploadingImageIndex === index ? t('createOrder.preparingImage') : t('createOrder.uploadPhoto')}
-                    <input type="file" accept="image/*" disabled={uploadingImageIndex === index} onChange={(event) => void handleFile(index, event.target.files?.[0])} />
-                  </label>
-                  {imageChoices.length > 0 && <button type="button" className="choose-month-image btn btn-outline btn-sm" onClick={() => { setOpenPicker(openPicker === index ? null : index); setImageQuery(''); setStockPicker(null) }} disabled={imageChoices.length === 0 || uploadingImageIndex === index}>
-                    {t('createOrder.chooseMonthImage')}
-                  </button>}
-                </div>
-                <small className="image-source-hint">{t('createOrder.stockPrefillHint')}</small>
-                {stockPicker === index && <div className="month-image-picker stock-picker">
-                  <input value={stockQuery} onChange={(event) => setStockQuery(event.target.value)} placeholder={t('createOrder.searchStock')} aria-label={t('createOrder.searchStock')} autoFocus />
-                  <div className="month-image-grid">
-                    {stockProducts.filter((product) => product.name.toLocaleLowerCase().includes(stockQuery.trim().toLocaleLowerCase())).map((product) => (
-                      <button type="button" key={product.id} className={product.stock <= 0 ? 'out-of-stock' : ''} onClick={() => pickProduct(index, product)}>
-                        <ProductImage src={product.image} alt={product.name} />
-                        <span>{product.name}<small>{formatMoney(product.price, language)} THB · {t('stock.inStock', { count: product.stock })}</small></span>
-                      </button>
-                    ))}
-                    {stockLoading && <span className="picker-empty"><LoaderCircle size={14} className="animate-spin" /></span>}
-                    {!stockLoading && stockProducts.length === 0 && <span className="picker-empty">{t('createOrder.noStock')}</span>}
-                  </div>
-                </div>}
-                {openPicker === index && <div className="month-image-picker">
-                  <input value={imageQuery} onChange={(event) => setImageQuery(event.target.value)} placeholder={t('createOrder.filterMonthImages')} aria-label={t('createOrder.filterMonthImages')} />
-                  <div className="month-image-grid">
-                    {filteredImages.map((choice) => <button type="button" key={choice.url} title={`${choice.label} · ${formatMoney(choice.salePrice, language)} THB`} onClick={() => { setDraft((current) => ({ ...current, lines: current.lines.map((currentLine, lineIndex) => lineIndex === index ? { ...currentLine, image: choice.url, images: [choice.url], imageName: '', imageIsNew: false, itemName: choice.itemName || currentLine.itemName, salePrice: choice.salePrice > 0 ? String(choice.salePrice) : currentLine.salePrice } : currentLine) })); setOpenPicker(null) }}><img src={choice.url} alt={choice.label} /><span>{choice.itemName || choice.label}<small>{formatMoney(choice.salePrice, language)} THB</small></span></button>)}
-                    {filteredImages.length === 0 && <span className="picker-empty">{t('createOrder.noMonthImages')}</span>}
-                  </div>
-                </div>}
-                <div className="fulfillment-toggle" role="radiogroup" aria-label={t('fulfillment.label')}>
-                  {(['ready', 'preorder'] as const).map((value) => (
-                    <button type="button" role="radio" key={value} aria-checked={line.fulfillment === value} className={line.fulfillment === value ? `active ${value}` : ''} disabled={Boolean(line.productId) && value === 'preorder'} onClick={() => setDraft((current) => ({ ...current, lines: current.lines.map((item, lineIndex) => lineIndex === index ? { ...item, fulfillment: value } : item) }))}>
-                      {value === 'ready' ? <Package size={15} /> : <Clock3 size={15} />}{t(`fulfillment.${value}`)}
-                    </button>
-                  ))}
-                </div>
-                <small className="image-source-hint">{t(line.productId ? 'fulfillment.fromStockHint' : line.fulfillment === 'ready' ? 'fulfillment.readyHint' : 'fulfillment.preorderHint')}</small>
-                <div className="draft-item-main">
-                  <div className="draft-item-photo"><ProductImage src={line.image} alt={line.itemName || t('createOrder.selectedImage')} /></div>
-                  <div className="draft-item-fields">
-                    <label><span className="field-label">{t('createOrder.itemName')} <span className="required-star">*</span></span><input value={line.itemName} onChange={(event) => updateLine(index, 'itemName', event.target.value)} required /></label>
-                    <div className="form-grid two-columns">
-                      <label><span className="field-label">{t('createOrder.price')} <span className="required-star">*</span></span><NumericInput minValue={0} value={line.salePrice} onValueChange={(value) => updateLine(index, 'salePrice', value)} required /></label>
-                      <div className="field-block"><span className="field-label">{t('createOrder.quantity')} <span className="required-star">*</span></span><QuantityStepper label={t('createOrder.quantity')} value={line.quantity} onChange={(value) => updateLine(index, 'quantity', value)} /></div>
+                {(() => {
+                  const isEmpty = !line.productId && !line.manual && !line.itemName.trim() && !line.image
+                  if (isEmpty) {
+                    const query = lineQueries[index] ?? ''
+                    const key = query.trim().toLocaleLowerCase()
+                    const matches = stockProducts.filter((product) => !key || product.name.toLocaleLowerCase().includes(key)).sort((a, b) => a.name.localeCompare(b.name, 'th')).slice(0, 30)
+                    return <div className="line-finder">
+                      <label className="search-field line-finder-search">
+                        <Search size={18} aria-hidden="true" />
+                        <span className="sr-only">{t('orderForm.findItem')}</span>
+                        <input value={query} onChange={(event) => setLineQueries((current) => ({ ...current, [index]: event.target.value }))} placeholder={t('orderForm.findItem')} />
+                      </label>
+                      <ul className="line-finder-list">
+                        {matches.map((product) => (
+                          <li key={product.id}>
+                            <span className="line-finder-photo"><ProductImage src={product.image} alt="" /></span>
+                            <strong>{product.name}</strong>
+                            <span className="line-finder-picks">
+                              {product.isReady && <button type="button" className="pick ready" disabled={product.stock <= 0} onClick={() => pickProduct(index, product, 'ready')}><Package size={14} aria-hidden="true" /><span>{t('fulfillment.ready')} ฿{formatMoney(product.price, language)}</span><small>{product.stock <= 0 ? t('stock.soldOut') : t('stock.inStock', { count: product.stock })}</small></button>}
+                              {product.isPreorder && <button type="button" className="pick preorder" onClick={() => pickProduct(index, product, 'preorder')}><Clock3 size={14} aria-hidden="true" /><span>{t('fulfillment.preorder')} ฿{formatMoney(product.preorderPrice ?? 0, language)}</span></button>}
+                            </span>
+                          </li>
+                        ))}
+                        {stockLoading && <li className="line-finder-empty"><LoaderCircle size={16} className="animate-spin" /></li>}
+                        {!stockLoading && matches.length === 0 && <li className="line-finder-empty">{stockProducts.length ? t('stock.noMatch') : t('createOrder.noStock')}</li>}
+                      </ul>
+                      <button type="button" className="line-finder-new" onClick={() => typeNewItem(index, query)}><Plus size={16} aria-hidden="true" />{query.trim() ? t('orderForm.newItemNamed', { name: query.trim() }) : t('orderForm.newItem')}</button>
                     </div>
-                  </div>
-                </div>
-                <div className="form-grid two-columns financial-fields">
-                  <label><span className="field-label">{t('createOrder.bank')}</span><NumericInput minValue={0} value={line.bankAmount} onValueChange={(value) => updateLine(index, 'bankAmount', value)} /></label>
+                  }
+                  if (line.productId) {
+                    return <div className="line-picked">
+                      <span className="line-picked-photo"><ProductImage src={line.image} alt="" /></span>
+                      <span className="line-picked-body">
+                        <strong>{line.itemName}</strong>
+                        <span className={`fulfillment-tag ${line.fulfillment}`}>{t(`fulfillment.${line.fulfillment}`)}</span>
+                      </span>
+                      <button type="button" className="btn btn-ghost btn-sm line-picked-change" onClick={() => resetLine(index)}>{t('orderForm.changeItem')}</button>
+                      <div className="form-grid two-columns line-picked-fields">
+                        <label><span className="field-label">{t('createOrder.price')}</span><NumericInput minValue={0} value={line.salePrice} onValueChange={(value) => updateLine(index, 'salePrice', value)} required /></label>
+                        <div className="field-block"><span className="field-label">{t('createOrder.quantity')}</span><QuantityStepper label={t('createOrder.quantity')} value={line.quantity} onChange={(value) => updateLine(index, 'quantity', value)} /></div>
+                      </div>
+                    </div>
+                  }
+                  return <>
+                    <div className="draft-item-main">
+                      <div className="draft-item-photo"><ProductImage src={line.image} alt={line.itemName || t('createOrder.selectedImage')} /></div>
+                      <div className="draft-item-fields">
+                        <label><span className="field-label">{t('createOrder.itemName')} <span className="required-star">*</span></span><input value={line.itemName} onChange={(event) => updateLine(index, 'itemName', event.target.value)} required autoFocus={isCreate && line.manual && !line.itemName} /></label>
+                        <div className="form-grid two-columns">
+                          <label><span className="field-label">{t('createOrder.price')} <span className="required-star">*</span></span><NumericInput minValue={0} value={line.salePrice} onValueChange={(value) => updateLine(index, 'salePrice', value)} required /></label>
+                          <div className="field-block"><span className="field-label">{t('createOrder.quantity')} <span className="required-star">*</span></span><QuantityStepper label={t('createOrder.quantity')} value={line.quantity} onChange={(value) => updateLine(index, 'quantity', value)} /></div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="image-source-row line-photo-actions">
+                      <label className="upload-image-button btn btn-ghost btn-sm">
+                        {uploadingImageIndex === index ? <LoaderCircle size={16} className="animate-spin" /> : <ImagePlus size={16} />} {uploadingImageIndex === index ? t('createOrder.preparingImage') : t('createOrder.uploadPhoto')}
+                        <input type="file" accept="image/*" disabled={uploadingImageIndex === index} onChange={(event) => void handleFile(index, event.target.files?.[0])} />
+                      </label>
+                      {imageChoices.length > 0 && <button type="button" className="choose-month-image btn btn-ghost btn-sm" onClick={() => { setOpenPicker(openPicker === index ? null : index); setImageQuery('') }} disabled={uploadingImageIndex === index}>{t('createOrder.chooseMonthImage')}</button>}
+                      {line.image && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDraft((current) => ({ ...current, lines: current.lines.map((item, lineIndex) => lineIndex === index ? { ...item, image: '', images: [], imageName: '', imageIsNew: false } : item) }))}>{t('createOrder.removeImage')}</button>}
+                      {isCreate && <button type="button" className="btn btn-ghost btn-sm" onClick={() => resetLine(index)}><Search size={15} />{t('orderForm.pickFromStock')}</button>}
+                    </div>
+                    {openPicker === index && <div className="month-image-picker">
+                      <input value={imageQuery} onChange={(event) => setImageQuery(event.target.value)} placeholder={t('createOrder.filterMonthImages')} aria-label={t('createOrder.filterMonthImages')} />
+                      <div className="month-image-grid">
+                        {filteredImages.map((choice) => <button type="button" key={choice.url} title={`${choice.label} · ${formatMoney(choice.salePrice, language)} THB`} onClick={() => { setDraft((current) => ({ ...current, lines: current.lines.map((currentLine, lineIndex) => lineIndex === index ? { ...currentLine, image: choice.url, images: [choice.url], imageName: '', imageIsNew: false, itemName: choice.itemName || currentLine.itemName, salePrice: choice.salePrice > 0 ? String(choice.salePrice) : currentLine.salePrice } : currentLine) })); setOpenPicker(null) }}><img src={choice.url} alt={choice.label} /><span>{choice.itemName || choice.label}<small>{formatMoney(choice.salePrice, language)} THB</small></span></button>)}
+                        {filteredImages.length === 0 && <span className="picker-empty">{t('createOrder.noMonthImages')}</span>}
+                      </div>
+                    </div>}
+                    <div className="segmented line-type" role="radiogroup" aria-label={t('fulfillment.label')}>
+                      {(['preorder', 'ready'] as const).map((value) => (
+                        <button type="button" role="radio" key={value} aria-checked={line.fulfillment === value} className={line.fulfillment === value ? 'on' : ''} onClick={() => setDraft((current) => ({ ...current, lines: current.lines.map((item, lineIndex) => lineIndex === index ? { ...item, fulfillment: value } : item) }))}>
+                          {value === 'ready' ? <Package size={15} aria-hidden="true" /> : <Clock3 size={15} aria-hidden="true" />}{t(`fulfillment.${value}`)}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                })()}
+                {showCost && <div className="form-grid two-columns financial-fields">
                   <label><span className="field-label">{t('createOrder.costRMB')} {costRequired && <span className="required-star">*</span>}</span><NumericInput minValue={0} value={line.costRMB} onValueChange={(value) => updateLine(index, 'costRMB', value)} required={costRequired} /></label>
-                </div>
-                <div className="line-calculation-summary">
-                  <span>{t('createOrder.depositDue')} <strong>{formatMoney(depositDue, language)} THB</strong></span>
+                </div>}
+                {(line.productId || line.manual || line.itemName.trim() || line.image) && <div className="line-calculation-summary">
+                  {fromStock && <span>{t('orderForm.costFromStock')}</span>}
                   {line.costRMB.trim() && <span>{t('createOrder.costTHBPreview')} <strong>{formatMoney(costTHB, language)} THB</strong></span>}
-                  {previewProfit !== null && <span>{t('createOrder.estimatedProfit')} <strong className={previewProfit < 0 ? 'negative-text' : 'positive-text'}>{formatMoney(previewProfit, language)} THB</strong></span>}
-                </div>
-                {line.image && <button type="button" className="remove-photo-button" onClick={() => setDraft((current) => ({ ...current, lines: current.lines.map((item, lineIndex) => lineIndex === index ? { ...item, image: '', images: [], imageName: '', imageIsNew: false } : item) }))}>{t('createOrder.removeImage')}</button>}
+                  {previewProfit !== null && <span>{t(line.costRMB.trim() ? 'createOrder.estimatedProfit' : 'orderForm.roughProfit')} <strong className={previewProfit < 0 ? 'negative-text' : 'positive-text'}>{formatMoney(previewProfit, language)} THB</strong></span>}
+                  {line.fulfillment === 'preorder' && !line.costRMB.trim() && <span>{t('orderForm.costLater')}</span>}
+                </div>}
               </section>
             )
           })}
@@ -1242,38 +1312,46 @@ function CreateOrderDialog({
           </fieldset>
 
           <fieldset className="order-step-panel" data-order-step="2" disabled={currentStep !== 2} hidden={currentStep !== 2}>
-          <div className="form-section-heading"><h3>{t('createOrder.fulfillmentPayment')}</h3><span>{t('createOrder.statusHint')}</span></div>
-          <div className="form-grid two-columns">
-            <label>{t('createOrder.paymentStatus')}<Dropdown className="field-trigger" value={draft.paymentStatus} onChange={(event) => updateField('paymentStatus', event.target.value)}><option value="">{t('detail.notSet')}</option><option value="ยังไม่ได้ชำระ">{t('detail.paymentUnpaid')}</option><option value="จ่ายเต็ม">{t('detail.paymentFull')}</option><option value="มัดจำ">{t('detail.paymentDeposit')}</option></Dropdown></label>
-            <label>{t('createOrder.shippingStatus')}<Dropdown className="field-trigger" value={draft.shippingStatus} onChange={(event) => updateField('shippingStatus', event.target.value)}><option value="">{t('detail.notSet')}</option>{SHIPPING_STATUSES.map((status) => <option key={status} value={status}>{shippingStatusLabel(status, t)}</option>)}</Dropdown></label>
-            {draft.shippingStatus === 'ส่งแล้ว' && <label>{t('progress.trackingNo')}<input value={draft.trackingNo} maxLength={120} onChange={(event) => updateField('trackingNo', event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>}
-          </div>
-
+          <div className="form-section-heading"><h3>{t('orderForm.moneyShipping')}</h3><span>{t('orderForm.moneyHint')}</span></div>
+          <section className="campaign-form-card order-money-form">
+            <label className="campaign-discount-field">
+              <span className="field-label">{t('pay.discount')}</span>
+              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => updateField('campaignDiscount', value)} /><span className="campaign-currency">THB</span></span>
+            </label>
+            <div className="form-grid two-columns">
+              <label><span className="field-label">{t('pay.depositRequired')}</span><NumericInput minValue={0} value={draft.flow.depositRequired ? String(draft.flow.depositRequired) : ''} onValueChange={(value) => updateFlow({ depositRequired: Number(value) || 0 })} placeholder={t('orderForm.noDeposit')} /></label>
+              {isCreate && <label><span className="field-label">{t('orderForm.firstPayment')}</span><NumericInput minValue={0} value={draft.firstPayment} onValueChange={(value) => updateField('firstPayment', value)} placeholder="0" /></label>}
+            </div>
+          </section>
           <section className="campaign-form-card">
-            <div className="campaign-card-heading"><h3>{t('createOrder.campaignSummary')}</h3><span>{t('createOrder.liveSummary')}</span></div>
-            <label className="campaign-toggle"><input type="checkbox" checked={draft.isCampaign} onChange={(event) => { updateField('isCampaign', event.target.checked); updateField('paymentStatus', ''); if (!event.target.checked) updateField('campaignDiscount', '') }} />{t('createOrder.isCampaign')}</label>
-            {draft.isCampaign && <label className="campaign-discount-field">
-              <span className="field-label">{t('createOrder.campaignDiscount')} <span className="required-star">*</span></span>
-              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => { updateField('campaignDiscount', value); updateField('paymentStatus', '') }} required /><span className="campaign-currency">THB</span></span>
-            </label>}
-            <div className="campaign-net-total"><span>{t('createOrder.afterDiscount')}</span><strong>{formatMoney(netSales, language)} THB</strong></div>
-            <div className="campaign-net-total"><span>{t('createOrder.orderDepositDue')}</span><strong>{formatMoney(orderDepositDue, language)} THB</strong></div>
-            <div className="campaign-net-total"><span>{t('createOrder.paymentStatusPreview')}</span><strong>{t((draft.paymentStatus || automaticPaymentStatus) === 'จ่ายเต็ม' ? 'detail.paymentFull' : (draft.paymentStatus || automaticPaymentStatus) === 'มัดจำ' ? 'detail.paymentDeposit' : 'detail.paymentUnpaid')}</strong></div>
+            <h3 className="form-card-title">{t('ship.label')}</h3>
+            <ShipMethodPicker method={draft.flow.shipMethod} fee={String(draft.flow.shipFee)} onChange={(method, fee) => updateFlow({ shipMethod: method, shipFee: method === 'grab' ? 0 : Number(fee) || 0 })} />
+            <label className="check-row"><input type="checkbox" checked={draft.flow.giftWrap} onChange={(event) => updateFlow({ giftWrap: event.target.checked })} />{t('gift.label')}<small>{t('gift.free')}</small></label>
+          </section>
+          <section className="campaign-form-card">
+            <h3 className="form-card-title">{t('address.title')}</h3>
+            <AddressFields required={false} value={draft.flow.address ?? { name: '', phone: '', text: '' }} onChange={(address) => updateFlow({ address: address.name || address.phone || address.text ? address : null })} />
+            <small className="image-source-hint">{t('orderForm.addressLater')}</small>
+          </section>
+          <section className="campaign-form-card">
+            <div className="campaign-net-total"><span>{t('pay.items')}</span><strong>{formatMoney(grossSales, language)} THB</strong></div>
+            {campaignDiscount > 0 && <div className="campaign-net-total"><span>{t('pay.discount')}</span><strong>−{formatMoney(campaignDiscount, language)} THB</strong></div>}
+            <div className="campaign-net-total"><span>{t(`ship.${draft.flow.shipMethod}`)}</span><strong>{formatMoney(shipFee, language)} THB</strong></div>
+            <div className="campaign-net-total campaign-final-total"><span>{t('pay.total')}</span><strong>{formatMoney(netSales + shipFee, language)} THB</strong></div>
+            <div className="campaign-net-total"><span>{t('pay.outstanding')}</span><strong>{formatMoney(orderDepositDue, language)} THB</strong></div>
           </section>
 
           {reviewExtra}
           {saveError && <p className="form-error" role="alert">{saveError}</p>}
-          <p className="local-save-note">{t('createOrder.localOnly')}</p>
           </fieldset>
 
           <footer className="modal-actions order-modal-actions">
             <div className="form-total-summary">
-              <span>{t('createOrder.afterDiscount')}</span>
-              <strong>{formatMoney(netSales, language)} THB</strong>
+              <span>{t('pay.total')}</span>
+              <strong>{formatMoney(netSales + shipFee, language)} THB</strong>
               <small>{t('createOrder.orderDepositDue')}: {formatMoney(orderDepositDue, language)} THB</small>
             </div>
             <div className={`order-step-actions${currentStep === 0 ? ' two-actions' : ''}`}>
-              <button type="button" className="cancel-order-button btn btn-ghost" onClick={requestClose} disabled={saving}>{t('createOrder.cancel')}</button>
               {currentStep > 0 && <button type="button" className="back-order-button btn btn-ghost" onClick={() => goToStep(currentStep - 1)} disabled={saving}><ChevronLeft size={15} />{t('createOrder.back')}</button>}
               {currentStep < 2
                 ? <button key="next-step" type="button" className="save-order-button btn btn-primary" onClick={goToNextStep} disabled={saving}>{t('createOrder.next')}<ChevronRight size={15} /></button>
@@ -1333,8 +1411,8 @@ function MonthlyExpensesDialog({ sheetName, expenses, onClose, onSave }: { sheet
   const [draft, setDraft] = useState(() => expenses.map((expense) => ({ ...expense })))
   const dialogRef = useRef<HTMLElement | null>(null)
   const isDirty = JSON.stringify(draft) !== JSON.stringify(expenses)
-  const requestClose = () => {
-    if (isDirty && !window.confirm(t('expenses.discardUnsaved'))) return
+  const requestClose = async () => {
+    if (isDirty && !await confirmDiscard(t('expenses.discardUnsaved'))) return
     onClose()
   }
   useDialogAccessibility(dialogRef, requestClose)
@@ -1348,7 +1426,6 @@ function MonthlyExpensesDialog({ sheetName, expenses, onClose, onSave }: { sheet
         </header>
         <div className="monthly-expenses-modal-body"><MonthlyExpensesSection expenses={draft} onChange={setDraft} /></div>
         <footer className="modal-actions expense-modal-actions">
-          <button type="button" className="cancel-order-button btn btn-ghost" onClick={requestClose}>{t('createOrder.cancel')}</button>
           <button type="button" className="save-order-button btn btn-primary" onClick={() => { onSave(draft); onClose() }} disabled={!isDirty}><Check size={15} />{t('expenses.save')}</button>
         </footer>
       </section>
@@ -1495,7 +1572,7 @@ function SheetOrdersPage({
 
           <div className="orders-toolbar">
             <div className="pill-row" role="group" aria-label={t('filters.status')}>
-              {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => updateStatus(filter)}><span aria-hidden="true">{statusFilterEmoji(filter)}</span>{statusFilterLabel(filter, t)}<span className="pill-count">{orders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
+              {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => updateStatus(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{orders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
             </div>
           </div>
           <div className="order-list-meta">
@@ -1530,104 +1607,7 @@ function SheetOrdersPage({
   )
 }
 
-const PURCHASED_STATUSES = ['สั่งแล้ว', 'รอเข้าไทย', 'ถึงไทยแล้ว', 'ส่งแล้ว']
-const ARRIVED_STATUSES = ['ถึงไทยแล้ว', 'ส่งแล้ว']
-
-/**
- * The order's steps, ticked one by one: paid, then (preorder items only) bought and arrived in Thailand, then shipped
- * with a tracking number. Buying asks for the preorder items' cost and the exchange rate used.
- */
-function OrderProgress({ order, exchangeRate, saving, onUpdate }: { order: SheetOrder; exchangeRate: number; saving: boolean; onUpdate: (change: (draft: OrderDraft) => OrderDraft) => Promise<boolean> }) {
-  const { t, i18n } = useTranslation()
-  const language = i18n.resolvedLanguage ?? 'th'
-  const [purchaseOpen, setPurchaseOpen] = useState(false)
-  const [shipOpen, setShipOpen] = useState(false)
-  const [tracking, setTracking] = useState(order.trackingNo ?? '')
-  const [rate, setRate] = useState(String(order.exchangeRate ?? exchangeRate))
-  const [costs, setCosts] = useState<string[]>(() => order.lines.map((line) => line.costRMB == null ? '' : String(line.costRMB)))
-  const hasPreorder = order.lines.some((line) => line.fulfillment !== 'ready')
-  const status = order.shippingStatus
-  const paid = order.paymentStatus === 'จ่ายเต็ม'
-  const purchased = PURCHASED_STATUSES.includes(status)
-  const arrived = ARRIVED_STATUSES.includes(status)
-  const shipped = status === 'ส่งแล้ว'
-  const preorderIndexes = order.lines.map((line, index) => line.fulfillment !== 'ready' ? index : -1).filter((index) => index >= 0)
-  const purchaseReady = preorderIndexes.every((index) => costs[index]?.trim() !== '') && Number(rate) > 0
-  const beforeShipped = hasPreorder ? 'ถึงไทยแล้ว' : 'รอส่ง'
-
-  const setShipping = (shippingStatus: string, trackingNo = '') => onUpdate((draft) => ({ ...draft, shippingStatus, trackingNo }))
-  const confirmPurchase = async () => {
-    if (!purchaseReady) return
-    const saved = await onUpdate((draft) => ({
-      ...draft,
-      exchangeRate: rate,
-      shippingStatus: 'สั่งแล้ว',
-      lines: draft.lines.map((line, index) => line.fulfillment === 'ready' ? line : { ...line, costRMB: costs[index] ?? '' }),
-    }))
-    if (saved) setPurchaseOpen(false)
-  }
-  const confirmShipped = async () => {
-    if (!tracking.trim()) return
-    if (await setShipping('ส่งแล้ว', tracking.trim())) setShipOpen(false)
-  }
-
-  const steps = [
-    { key: 'created', icon: <Check size={16} />, title: t('progress.created'), done: true, current: false, body: null },
-    {
-      key: 'paid', icon: <Wallet size={16} />, title: t('progress.paid'), done: paid, current: !paid,
-      body: <label className="progress-check"><input type="checkbox" checked={paid} disabled={saving} onChange={(event) => void onUpdate((draft) => ({ ...draft, paymentStatus: event.target.checked ? 'จ่ายเต็ม' : '' }))} />{paid ? t('progress.paidDone') : <>{t('progress.markPaid')} <StatusBadge type="payment" status={order.paymentStatus} /></>}</label>,
-    },
-    ...(hasPreorder ? [{
-      key: 'purchased', icon: <ShoppingBag size={16} />, title: t('progress.purchased'), done: purchased, current: !purchased,
-      body: purchased
-        ? <span className="progress-note">{t('progress.purchasedNote', { rate: formatMoney(order.exchangeRate ?? exchangeRate, language) })}{!arrived && <button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping('ยังไม่ได้สั่ง')}>{t('progress.undo')}</button>}</span>
-        : purchaseOpen
-          ? <div className="progress-form">
-            <p>{t('progress.costIntro')}</p>
-            {preorderIndexes.map((index) => <label key={index}><span className="field-label">{order.lines[index].itemName} × {order.lines[index].quantity} · {t('createOrder.costRMB')}</span><NumericInput minValue={0} value={costs[index] ?? ''} onValueChange={(value) => setCosts((current) => current.map((cost, costIndex) => costIndex === index ? value : cost))} required /></label>)}
-            <label><span className="field-label">{t('createOrder.exchangeRate')}</span><NumericInput minValue={0} value={rate} onValueChange={setRate} required /></label>
-            <div className="progress-actions"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setPurchaseOpen(false)}>{t('createOrder.cancel')}</button><button type="button" className="btn btn-primary btn-sm" disabled={!purchaseReady || saving} onClick={() => void confirmPurchase()}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}{t('progress.confirmPurchased')}</button></div>
-          </div>
-          : <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => setPurchaseOpen(true)}>{t('progress.markPurchased')}</button>,
-    }, {
-      key: 'arrived', icon: <PackageCheck size={16} />, title: t('progress.arrived'), done: arrived, current: purchased && !arrived,
-      body: arrived
-        ? !shipped && <span className="progress-note"><button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping('สั่งแล้ว')}>{t('progress.undo')}</button></span>
-        : <button type="button" className="btn btn-primary btn-sm" disabled={!purchased || saving} onClick={() => void setShipping('ถึงไทยแล้ว')}>{t('progress.markArrived')}</button>,
-    }] : []),
-    {
-      key: 'shipped', icon: <Truck size={16} />, title: t('progress.shipped'), done: shipped, current: (hasPreorder ? arrived : true) && !shipped,
-      body: shipped
-        ? <span className="progress-note">{t('progress.trackingNo')}: <strong className="tracking-no">{order.trackingNo || '—'}</strong>{order.trackingNo && <button type="button" className="progress-undo" onClick={() => void navigator.clipboard?.writeText(order.trackingNo ?? '')}>{t('progress.copy')}</button>}<button type="button" className="progress-undo" disabled={saving} onClick={() => void setShipping(beforeShipped)}>{t('progress.undo')}</button></span>
-        : shipOpen
-          ? <div className="progress-form">
-            <label><span className="field-label">{t('progress.trackingNo')} <span className="required-star">*</span></span><input value={tracking} maxLength={120} autoFocus onChange={(event) => setTracking(event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>
-            <div className="progress-actions"><button type="button" className="btn btn-ghost btn-sm" onClick={() => setShipOpen(false)}>{t('createOrder.cancel')}</button><button type="button" className="btn btn-primary btn-sm" disabled={!tracking.trim() || saving} onClick={() => void confirmShipped()}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}{t('progress.confirmShipped')}</button></div>
-          </div>
-          : <button type="button" className="btn btn-primary btn-sm" disabled={(hasPreorder && !arrived) || saving} onClick={() => setShipOpen(true)}>{t('progress.markShipped')}</button>,
-    },
-  ]
-
-  return (
-    <section className="order-progress" aria-label={t('progress.title')}>
-      <div className="order-progress-head">
-        <strong>{t('progress.title')}</strong>
-        <span className={`fulfillment-tag ${hasPreorder ? 'preorder' : 'ready'}`}>{t(hasPreorder ? 'fulfillment.preorder' : 'fulfillment.ready')}</span>
-        {saving && <LoaderCircle size={14} className="animate-spin" />}
-      </div>
-      <ol>
-        {steps.map((step) => (
-          <li key={step.key} className={`${step.done ? 'done' : ''}${step.current ? ' current' : ''}`}>
-            <span className="order-progress-dot" aria-hidden="true">{step.done ? <Check size={14} /> : step.icon}</span>
-            <div className="order-progress-body"><span className="order-progress-title">{step.title}</span>{step.body}</div>
-          </li>
-        ))}
-      </ol>
-    </section>
-  )
-}
-
-function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
+function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, onPersistOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; onPersistOrder: PersistOrder; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const { orderId } = useParams()
@@ -1638,10 +1618,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
   const [editOpen, setEditOpen] = useState(false)
   const [editNotice, setEditNotice] = useState('')
   const [savingStatus, setSavingStatus] = useState(false)
-  const [savingCampaign, setSavingCampaign] = useState(false)
   const order = sheetData?.orders.find((item) => item.id === orderId)
-  const [campaignEnabled, setCampaignEnabled] = useState(() => order?.isCampaign ?? false)
-  const [campaignDiscount, setCampaignDiscount] = useState(() => String(order?.campaignDiscount ?? ''))
   const imageChoices = useMemo(() => getImageChoices(sheetData?.orders ?? EMPTY_ORDERS, t), [sheetData?.orders, t])
   const needsOrderPage = !order && Boolean(sheetData?.hasMore) && !sheetData?.loadingMore && !sheetData?.loadMoreError
   useEffect(() => { if (needsOrderPage) onLoadMoreData(sheet.id) }, [needsOrderPage, onLoadMoreData, sheet.id])
@@ -1650,20 +1627,19 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
   if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader onBack={() => navigate(`/admin/sheets/${sheet.id}`)} backLabel={t('nav.backToOrders')} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
   if (!order) return <Navigate to={`/admin/sheets/${sheet.id}`} replace />
 
-  const grossSales = order.grossSales ?? order.lines.reduce((sum, line) => sum + line.salePrice, 0)
   const orderProfit = getProfitSummary([order])
-  const discountAmount = campaignEnabled ? Math.min(grossSales, Math.max(0, Number(campaignDiscount) || 0)) : 0
-  const netSales = Math.max(0, grossSales - discountAmount)
-  const depositDue = getDepositDue(order, netSales)
+  const money = orderMoney(order)
+  const roughProfit = estimatedProfit(order)
+  const cancelled = Boolean(flowOf(order).cancelled)
   const showEditNotice = (message: string) => {
     setEditNotice(message)
     window.setTimeout(() => setEditNotice(''), 2500)
   }
-  const updateOrder = async (change: (draft: OrderDraft) => OrderDraft) => {
+  const persist = async (next: SheetOrder) => {
     if (savingStatus) return false
     setSavingStatus(true)
     try {
-      await onSaveOrder(sheet.id, change(draftFromOrder(order, exchangeRate, sheet)), order)
+      await onPersistOrder(sheet.id, next, order)
       showEditNotice(t('orders.editSaved'))
       return true
     } catch (error) {
@@ -1671,18 +1647,6 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
       return false
     } finally {
       setSavingStatus(false)
-    }
-  }
-  const saveCampaign = async () => {
-    if (savingCampaign) return
-    setSavingCampaign(true)
-    try {
-      await onSaveOrder(sheet.id, { ...draftFromOrder(order, exchangeRate, sheet), isCampaign: campaignEnabled, campaignDiscount: campaignEnabled ? String(discountAmount) : '0' }, order)
-      showEditNotice(t('orders.editSaved'))
-    } catch {
-      showEditNotice(t('createOrder.saveError'))
-    } finally {
-      setSavingCampaign(false)
     }
   }
   const visibleLines = order.lines.filter((line) => `${line.itemName} ${line.imageName ?? ''}`.toLocaleLowerCase().includes(itemQuery.toLocaleLowerCase())).sort((a, b) => {
@@ -1698,17 +1662,17 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
       <ScreenHeader
         onBack={() => navigate(`/admin/sheets/${sheet.id}`)}
         backLabel={t('nav.backToOrders')}
-        actions={<button type="button" className="icon-button" onClick={() => setEditOpen(true)} aria-label={t('orders.edit')}><Pencil size={21} strokeWidth={2.4} /></button>}
+        actions={cancelled ? undefined : <button type="button" className="icon-button" onClick={() => setEditOpen(true)} aria-label={t('orders.edit')}><Pencil size={21} strokeWidth={2.4} /></button>}
       />
       <div className="detail-scroll">
         <div className="sheet-context-heading detail-sheet-context display">{sheetTitle(sheet, t)}</div>
         <div className="detail-hero">
           <span className="detail-hero-avatar" aria-label={t('detail.customer')}><LineAvatar lineName={order.lineName || order.customerName} lineUserId={order.lineUserId} size={52} /></span>
           <div className="detail-hero-bottom">
-            <p className="detail-hero-price display">{formatMoney(netSales, language)}<small>THB</small></p>
+            <p className="detail-hero-price display">{formatMoney(cancelled ? order.totalSales : money.due, language)}<small>THB</small></p>
             <span className={`rating-pill${profitTone}`}>
               {order.profitPercent !== null && <><span>{formatProfitPercent(order.profitPercent, language)}</span><i aria-hidden="true" /></>}
-              <span>{t('orders.profit')} {orderProfit.amount === null ? '—' : `${formatMoney(orderProfit.amount, language)} THB`}</span>
+              <span>{t('orders.profit')} {orderProfit.amount === null ? roughProfit === null ? '—' : `≈ ${formatMoney(roughProfit, language)} THB` : `${formatMoney(orderProfit.amount, language)} THB`}</span>
             </span>
           </div>
         </div>
@@ -1717,8 +1681,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
           <Sparkle size={34} />
           <h1 className="detail-name display">{order.customerName || order.lineName}</h1>
           <p className="detail-lead">{order.lineName || t('detail.notSet')} · {formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}{order.sheetRow > 0 && ` · #${order.sheetRow}`}</p>
-          <OrderProgress order={order} exchangeRate={exchangeRate} saving={savingStatus} onUpdate={updateOrder} />
-          <button type="button" className="cta" onClick={() => setEditOpen(true)}><Pencil size={19} /> {t('orders.edit')}</button>
+          <OrderSteps key={`${order.id}-${order.updatedAt ?? 0}`} order={order} exchangeRate={exchangeRate} saving={savingStatus} onSave={persist} onSaveContactAddress={order.lineUserId ? (address) => void saveContactAddress(order.lineUserId!, address) : undefined} />
         </div>
 
         <section className="detail-section">
@@ -1758,27 +1721,12 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, e
           <div className="summary-rows summary-card">
             <div className="summary-row"><span>{t('detail.lineName')}</span><b>{order.lineName || t('detail.notSet')}</b></div>
             <div className="summary-row"><span>{t('detail.customer')}</span><b>{order.customerName || t('detail.notSet')}</b></div>
-            {getPaidTotal(order) > 0 && <div className="summary-row"><span>{t('detail.bank')}</span><strong>{formatMoney(getPaidTotal(order), language)} THB</strong></div>}
-            {depositDue !== null && (depositDue > 0 || order.paymentStatus === 'จ่ายเต็ม') && <div className="summary-row"><span>{t('detail.deposit')}</span><strong>{formatMoney(depositDue, language)} THB</strong></div>}
             {order.profitPercent !== null && <div className="summary-row"><span>{t('detail.profitMargin')}</span><strong className={order.profitPercent < 0 ? 'negative-text' : 'positive-text'}>{formatProfitPercent(order.profitPercent, language)}</strong></div>}
             <div className="summary-row"><span>{t('detail.totalProfit')}{orderProfit.amount === null && <small>{t('analytics.noPeriodProfit')}</small>}</span><strong className={orderProfit.amount === null ? 'profit-unavailable' : orderProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{orderProfit.amount === null ? '—' : `${formatMoney(orderProfit.amount, language)} THB`}</strong></div>
-            <div className="summary-row total"><span>{t('detail.totalSales')}</span><strong>{formatMoney(netSales, language)} THB</strong></div>
+            <div className="summary-row total"><span>{t('detail.totalSales')}</span><strong>{formatMoney(order.totalSales, language)} THB</strong></div>
           </div>
         </section>
 
-        <section className="detail-section">
-          <section className="campaign-detail-card">
-            <label className="campaign-toggle"><input type="checkbox" checked={campaignEnabled} onChange={(event) => setCampaignEnabled(event.target.checked)} />{t('detail.campaign')}</label>
-            {campaignEnabled && <label className="campaign-discount-field">
-              <span className="field-label">{t('detail.discount')} <span className="required-star">*</span></span>
-              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={campaignDiscount} onValueChange={setCampaignDiscount} /><span className="campaign-currency">THB</span></span>
-            </label>}
-            <div className="campaign-net-total"><span>{t('detail.totalBeforeDiscount')}</span><strong>{formatMoney(grossSales, language)} THB</strong></div>
-            {campaignEnabled && <div className="campaign-net-total"><span>{t('detail.discount')}</span><strong>−{formatMoney(discountAmount, language)} THB</strong></div>}
-            <div className="campaign-net-total campaign-final-total"><span>{t('detail.totalAfterDiscount')}</span><strong>{formatMoney(netSales, language)} THB</strong></div>
-            <button type="button" className="cta cta-small" onClick={saveCampaign} disabled={savingCampaign}>{savingCampaign && <LoaderCircle size={14} className="animate-spin" />}{savingCampaign ? t('detail.savingCampaign') : t('detail.saveCampaign')}</button>
-          </section>
-        </section>
       </div>
       {editOpen && order && <CreateOrderDialog sheet={sheet} initialOrder={order} imageChoices={imageChoices} defaultExchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onClose={() => setEditOpen(false)} onSave={async (draft) => { await onSaveOrder(sheet.id, draft, order); setEditOpen(false); showEditNotice(t('orders.editSaved')) }} />}
       {previewImage && <ImagePreviewDialog src={previewImage.src} alt={previewImage.alt} onClose={() => setPreviewImage(null)} />}
@@ -1927,16 +1875,17 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
   return (
     <section className="app-screen analytics-screen" aria-label={t('screen.analytics')}>
       <ScreenHeader
+        onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('nav.analytics')}
         actions={loading || analyticsDataLoading ? <span className="icon-button" role="status" aria-label={t('sheet.loadingShort')}><LoaderCircle size={22} className="animate-spin" /></span> : undefined}
       />
       <div className="screen-surface">
       <div className="surface-scroll">
         <Dropdown variant="bar" className="info-bar month-picker" aria-label={t('analytics.monthPicker')} value={currentSheet.id} onChange={(event) => setSelectedSheetId(event.target.value)}
-          triggerContent={<><CalendarDays size={21} /><span className="info-bar-text"><small>{t('analytics.monthPicker')}</small><strong>{sheetTitle(currentSheet, t)} · {currentSheet.year}</strong></span><ChevronDown size={16} className="info-bar-end" /></>}>
-          {salesSheets.map((sheet) => <option key={sheet.id} value={sheet.id}>{sheetTitle(sheet, t)} · {sheet.year}</option>)}
+          triggerContent={<><CalendarDays size={21} /><span className="info-bar-text"><small>{t('analytics.monthPicker')}</small><strong>{sheetTitleWithYear(currentSheet, t)}</strong></span><ChevronDown size={16} className="info-bar-end" /></>}>
+          {salesSheets.map((sheet) => <option key={sheet.id} value={sheet.id}>{sheetTitleWithYear(sheet, t)}</option>)}
         </Dropdown>
         <div className="pill-row mb-4" role="group" aria-label={t('filters.status')}>
-          {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><span aria-hidden="true">{statusFilterEmoji(filter)}</span>{statusFilterLabel(filter, t)}<span className="pill-count">{currentOrders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
+          {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{currentOrders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
         </div>
         {loading || analyticsDataLoading ? <div className="metric-grid" aria-busy="true" aria-label={t('sheet.loading')}>
           {Array.from({ length: 4 }, (_, index) => <div className="grid min-h-[96px] content-center gap-3 rounded-3xl bg-mist p-4" key={index} aria-hidden="true"><SkeletonLine className="h-3 w-2/5" /><SkeletonLine className="h-6 w-3/4" /><SkeletonLine className="h-2.5 w-1/2" /></div>)}
@@ -2628,29 +2577,26 @@ function App() {
   const saveOrderToSheet = async (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => {
     const rate = Number(draft.exchangeRate) > 0 ? Number(draft.exchangeRate) : exchangeRate
     const lines: SheetOrderLine[] = draft.lines.map((line, lineIndex) => {
+      const quantity = Number(line.quantity) || 1
       const salePrice = Number(line.salePrice) || 0
-      const bankAmount = Number(line.bankAmount) || 0
       const costRMB = line.costRMB.trim() === '' ? null : Number(line.costRMB) || 0
-      const costTHB = costRMB === null ? null : costRMB * rate * (Number(line.quantity) || 1)
       const sameOriginalInputs = line.originalSalePrice !== undefined
         && salePrice === line.originalSalePrice
         && (costRMB ?? null) === (line.originalCostRMB ?? null)
         && (costRMB === null || rate === line.originalExchangeRate)
-      const profitAmount = sameOriginalInputs
-        ? line.originalProfitAmount ?? null
-        : costTHB === null ? null : salePrice - costTHB
       return {
         row: originalOrder?.lines[lineIndex]?.row ?? 0,
         itemName: line.itemName.trim(),
         imageName: line.imageName.trim() || undefined,
-        quantity: Number(line.quantity) || 1,
+        quantity,
         salePrice,
-        bankAmount,
-        depositAmount: Math.max(0, salePrice - bankAmount),
-        profitAmount,
-        profitPercent: profitAmount !== null && salePrice > 0 ? (profitAmount / salePrice) * 100 : null,
+        bankAmount: 0,
+        depositAmount: 0,
+        // Kept only for imported orders that have a profit but no cost; the server works out the rest.
+        profitAmount: sameOriginalInputs ? line.originalProfitAmount ?? null : null,
+        profitPercent: null,
         costRMB,
-        costTHB,
+        estCost: line.fulfillment === 'preorder' && line.unitEstCost != null ? line.unitEstCost * quantity : null,
         images: line.images.length ? line.images : line.image ? [line.image] : [],
         attributes: line.attributes,
         productId: line.productId,
@@ -2658,11 +2604,13 @@ function App() {
       }
     })
     const grossSales = lines.reduce((sum, line) => sum + line.salePrice, 0)
-    const campaignDiscount = draft.isCampaign ? Math.min(grossSales, Number(draft.campaignDiscount) || 0) : 0
-    const totalSales = Math.max(0, grossSales - campaignDiscount)
-    const bankTotal = lines.reduce((sum, line) => sum + line.bankAmount, 0)
-    const profitIsComplete = lines.length > 0 && lines.every((line) => line.profitAmount != null)
-    const profitAmount = profitIsComplete ? lines.reduce((sum, line) => sum + (line.profitAmount ?? 0), 0) - campaignDiscount : null
+    const campaignDiscount = Math.min(grossSales, Math.max(0, Number(draft.campaignDiscount) || 0))
+    const firstPayment = Number(draft.firstPayment) || 0
+    const flow: OrderFlow = {
+      ...draft.flow,
+      shipFee: draft.flow.shipMethod === 'grab' ? 0 : draft.flow.shipFee,
+      payments: firstPayment > 0 ? [...draft.flow.payments, { id: newPaymentId(), amount: firstPayment, at: Date.now(), note: '' }] : draft.flow.payments,
+    }
     const order: SheetOrder = {
       id: originalOrder?.id ?? `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       sheetRow: originalOrder?.sheetRow ?? 0,
@@ -2670,24 +2618,33 @@ function App() {
       lineName: draft.lineName.trim(),
       lineUserId: draft.lineUserId.trim() || undefined,
       customerName: draft.customerName.trim(),
-      paymentStatus: draft.paymentStatus || (bankTotal >= totalSales && totalSales > 0 ? 'จ่ายเต็ม' : bankTotal > 0 ? 'มัดจำ' : 'ยังไม่ได้ชำระ'),
-      shippingStatus: draft.shippingStatus || (originalOrder ? '' : lines.some((line) => line.fulfillment !== 'ready') ? 'ยังไม่ได้สั่ง' : 'รอส่ง'),
+      paymentStatus: originalOrder?.paymentStatus ?? '',
+      shippingStatus: originalOrder?.shippingStatus ?? '',
       trackingNo: draft.trackingNo.trim(),
       lines,
-      totalSales,
+      totalSales: grossSales - campaignDiscount,
       grossSales,
       exchangeRate: rate,
-      isCampaign: draft.isCampaign,
+      isCampaign: campaignDiscount > 0,
       campaignDiscount,
-      bankTotal,
-      depositTotal: Math.max(0, totalSales - bankTotal),
-      profitAmount,
-      profitPercent: profitIsComplete && totalSales > 0 ? (profitAmount! / totalSales) * 100 : null,
+      bankTotal: 0,
+      depositTotal: 0,
+      profitAmount: null,
+      profitPercent: null,
       quantity: lines.reduce((sum, line) => sum + line.quantity, 0),
       isLocal: true,
       isOverride: originalOrder ? (!originalOrder.isLocal || originalOrder.isOverride) : false,
       updatedAt: Date.now(),
+      flow,
     }
+    const saved = await persistOrder(sheetId, order, originalOrder)
+    if (flow.address && order.lineUserId && JSON.stringify(flow.address) !== JSON.stringify(originalOrder ? flowOf(originalOrder).address : null)) void saveContactAddress(order.lineUserId, flow.address)
+    if (rate !== exchangeRate) setExchangeRate(rate)
+    return saved
+  }
+
+  /** Saves an order as given; the server works out its money, stock and statuses and sends the stored order back. */
+  const persistOrder: PersistOrder = async (sheetId, order, originalOrder) => {
     let targetSheet = allSheets.find((sheet) => sheet.id === sheetId)
     if (!targetSheet && sheetId.startsWith(AUTO_SHEET_PREFIX)) {
       const pending = pendingMonthSheet()
@@ -2702,8 +2659,9 @@ function App() {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ gid: targetSheet.gid, order }),
     })
-    const result = await response.json().catch(() => ({})) as { error?: string; code?: string; products?: { name: string; stock: number }[]; orderId?: string; rowNumbers?: number[] }
+    const result = await response.json().catch(() => ({})) as { error?: string; code?: string; products?: { name: string; stock: number }[]; orderId?: string; rowNumbers?: number[]; order?: SheetOrder }
     if (result.code === 'ready_cost_required') throw new Error(i18n.t('fulfillment.readyHint'))
+    if (result.code === 'order_cancelled') throw new Error(i18n.t('cancel.locked'))
     if (result.code === 'insufficient_stock') {
       throw new Error(i18n.t('createOrder.insufficientStock', { items: (result.products ?? []).map((product) => i18n.t('createOrder.stockLeft', { name: product.name, count: product.stock })).join(', ') }))
     }
@@ -2711,17 +2669,19 @@ function App() {
       throw new Error('Your secure session has expired.')
     }
     if (!response.ok) {
-      throw new Error(result.error || 'Could not save the order to Netlify Database.')
+      throw new Error(result.error || 'Could not save the order.')
     }
 
     clearSheetPageCache(targetSheet.gid)
     const savedOrder: SheetOrder = {
       ...order,
+      ...(result.order ?? {}),
       id: result.orderId || order.id,
       sheetRow: result.rowNumbers?.[0] ?? order.sheetRow,
       isLocal: false,
       isOverride: false,
-      lines: order.lines.map((line, index) => ({ ...line, row: result.rowNumbers?.[index] ?? line.row })),
+      updatedAt: Date.now(),
+      lines: (result.order?.lines ?? order.lines).map((line, index) => ({ ...line, row: result.rowNumbers?.[index] ?? line.row })),
     }
     setDataBySheet((current) => {
       const currentSheet = current[sheetId] ?? { orders: [], hasMore: false }
@@ -2737,7 +2697,6 @@ function App() {
         return next
       })
     }
-    if (rate !== exchangeRate) setExchangeRate(rate)
     return { sheetId, order: savedOrder }
   }
 
@@ -2751,7 +2710,7 @@ function App() {
     })
     const result = await response.json().catch(() => ({})) as { error?: string; sheet?: { sheetId: string; title: string } }
     if (response.status === 401) throw new Error('Your secure session has expired.')
-    if (!response.ok || !result.sheet) throw new Error(result.error || 'Could not create the app sheet in Netlify Database.')
+    if (!response.ok || !result.sheet) throw new Error(result.error || 'Could not create the sheet.')
     const created: SheetDefinition = { ...sheet, id: `sheet-${result.sheet.sheetId}`, gid: result.sheet.sheetId, titleKey: '' }
     setLocalSheets((current) => [...current, created])
     setDataBySheet((current) => ({ ...current, [created.id]: { orders: [], hasMore: false } }))
@@ -2786,16 +2745,18 @@ function App() {
           <Route path="/admin/home" element={<HomePage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} refreshing={loading && Object.keys(dataBySheet).length > 0} onRefresh={refresh} onCreateSheet={createDatabaseSheet} />} />
           <Route path="/admin/orders" element={<SheetRouteView sheet={currentMonthSheet} dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === currentMonthSheet.id} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId" element={<SheetRouteView dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === (location.pathname.split('/')[3] ?? '')} exportMessage={exportMessage} />} />
-          <Route path="/admin/sheets/:sheetId/orders/:orderId" element={<OrderDetailsRoute dataBySheet={mergedDataBySheet} sheets={allSheets} loading={loading} onRefresh={refresh} onSaveOrder={saveOrderToSheet} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} onLoadMoreData={loadMoreSheetData} />} />
+          <Route path="/admin/sheets/:sheetId/orders/:orderId" element={<OrderDetailsRoute dataBySheet={mergedDataBySheet} sheets={allSheets} loading={loading} onRefresh={refresh} onSaveOrder={saveOrderToSheet} onPersistOrder={persistOrder} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} onLoadMoreData={loadMoreSheetData} />} />
           <Route path="/admin/analytics" element={<AnalyticsPage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} analyticsDataLoading={analyticsDataLoading} onLoadAllSalesSheets={loadAllSalesSheets} />} />
           <Route path="/admin/stock" element={<ProductsPage />} />
           <Route path="/admin/chat" element={<ChatInboxPage />} />
-          <Route path="/admin/chat/:userId" element={<ChatThreadRoute dataBySheet={mergedDataBySheet} sheets={allSheets} onCreateOrder={saveOrderToSheet} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} />} />
+          <Route path="/admin/chat/:userId" element={<ChatThreadRoute dataBySheet={mergedDataBySheet} sheets={allSheets} onCreateOrder={saveOrderToSheet} onPersistOrder={persistOrder} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} />} />
+          <Route path="/admin/manage" element={<ManagePage />} />
           <Route path="/admin/image" element={<ImagePage />} />
           <Route path="/admin/settings" element={<SettingsPage onExportBackup={exportFullBackup} backupLoading={backupLoading} backupMessage={backupMessage} onExportDateRange={exportDateRange} rangeExportLoading={rangeExportLoading} rangeExportMessage={rangeExportMessage} onLogout={logout} />} />
           <Route path="*" element={<Navigate to="/admin/home" replace />} />
         </Routes>
         <BottomNavigation desktop />
+        <ConfirmHost />
       </div>
     </main>
     </ChatProvider>
@@ -2840,11 +2801,11 @@ function SheetRouteView({
   return <SheetOrdersPage key={sheet.id} sheet={sheet} sheetData={dataBySheet[sheet.id]} loading={loading} onRefresh={onRefresh} onCreateOrder={onCreateOrder} monthlyExpenses={monthlyExpensesBySheet[sheet.id] ?? []} onSaveMonthlyExpenses={onSaveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onLoadMoreData={onLoadMoreData} onExportMonthlyReport={onExportMonthlyReport} exportingReport={exportingReport} exportMessage={exportMessage} />
 }
 
-function OrderDetailsRoute({ dataBySheet, sheets, loading, onRefresh, onSaveOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { dataBySheet: Record<string, SheetDataState>; sheets: SheetDefinition[]; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
+function OrderDetailsRoute({ dataBySheet, sheets, loading, onRefresh, onSaveOrder, onPersistOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { dataBySheet: Record<string, SheetDataState>; sheets: SheetDefinition[]; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; onPersistOrder: PersistOrder; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { sheetId } = useParams()
   const sheet = sheets.find((item) => item.id === sheetId)
   if (!sheet) return <Navigate to="/admin/home" replace />
-  return <OrderDetailsPage sheet={sheet} sheetData={dataBySheet[sheet.id]} loading={loading} onRefresh={onRefresh} onSaveOrder={onSaveOrder} exchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onLoadMoreData={onLoadMoreData} />
+  return <OrderDetailsPage sheet={sheet} sheetData={dataBySheet[sheet.id]} loading={loading} onRefresh={onRefresh} onSaveOrder={onSaveOrder} onPersistOrder={onPersistOrder} exchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onLoadMoreData={onLoadMoreData} />
 }
 
 function getImageChoices(orders: SheetOrder[], t: TFunction): ImageChoice[] {
@@ -2858,10 +2819,11 @@ function getImageChoices(orders: SheetOrder[], t: TFunction): ImageChoice[] {
     })
 }
 
-function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, exchangeRate, onExchangeRateChange }: {
+function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, exchangeRate, onExchangeRateChange }: {
   dataBySheet: Record<string, SheetDataState>
   sheets: SheetDefinition[]
   onCreateOrder: (sheetId: string, draft: OrderDraft) => Promise<{ sheetId: string; order: SheetOrder }>
+  onPersistOrder: PersistOrder
   exchangeRate: number
   onExchangeRateChange: (value: number) => void
 }) {
@@ -2902,7 +2864,10 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, exchangeRate, onE
   }
 
   return <>
-    <ChatThreadPage key={userId} userId={userId} orders={orders} onCreateOrder={openCreate} />
+    <ChatThreadPage key={userId} userId={userId} orders={orders} onCreateOrder={openCreate} onSetAddress={async (refs, address) => {
+      for (const ref of refs) await onPersistOrder(ref.sheetId, { ...ref.order, flow: { ...flowOf(ref.order), address } }, ref.order)
+      await saveContactAddress(userId, address)
+    }} />
     {orderContact && <CreateOrderDialog
       sheet={sheet}
       sheetOptions={orderSheets}

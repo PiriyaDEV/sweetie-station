@@ -11,7 +11,7 @@ export default async function handler(request) {
   const secret = getSessionSecret()
   const adminUsername = process.env.SWEETIE_ADMIN_USERNAME || 'admin'
   const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN || ''
-  if (!secret) return jsonResponse(503, { error: 'Netlify Database access is not configured.' })
+  if (!secret) return jsonResponse(503, { error: 'The server is not set up yet.' })
   const session = hasValidSession(request)
   if (!session || session.username !== adminUsername) return jsonResponse(401, { error: 'Your session has expired. Please sign in again.' })
   const headers = { 'set-cookie': sessionCookie(request, createSessionToken(session.username, secret)) }
@@ -41,7 +41,7 @@ export default async function handler(request) {
       return jsonResponse(200, { ...page, contact }, headers)
     } catch (error) {
       console.error('LINE chat read failed.', error instanceof Error ? error.message : error)
-      return jsonResponse(500, { error: 'Could not read LINE chats from Netlify Database.' }, headers)
+      return jsonResponse(500, { error: 'Could not read LINE chats.' }, headers)
     }
   }
 

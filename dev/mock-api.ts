@@ -3,19 +3,6 @@
 import type { Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-const SHEET_GIDS = ['246786947', '2065480441', '767554552', '1487621265', '1083277464', '1314167799', '51699199', '1666163539', '402607796', '905302264']
-
-const LINE_NAMES = ['mintyy', 'Ploy 🍓', 'June.c', 'nampetch', 'Fah ☁️', 'Bam bam', 'aomsin', 'Kaewkaew', 'Nicha', 'pangpond', 'Mook 🎀', 'Earn', 'Bow', 'Praew', 'Toey', 'pound']
-const CUSTOMERS = ['มินตรา ใจดี', 'พลอย ศรีสุข', 'จูน ชัยวัฒน์', 'น้ำเพชร ทองดี', 'ฟ้า รุ่งเรือง', 'แบม วงศ์ใหญ่', 'ออมสิน แก้วใส', 'แก้วตา มณี', 'ณิชา พรหมมา', 'ปังปอนด์ สายสุข', 'มุก ดาวเรือง', 'เอิร์น ใจงาม', 'โบว์ สีชมพู', 'แพรว นิลสุวรรณ', 'เตย ศรีวงศ์', 'ปอนด์ รักดี']
-const ITEMS = ['Melody flower keychain', 'Stella Lou plush bag', 'Kuromi hair clip set', 'Miffy charm', 'Duffy & ShellieMay plush', 'Hello Kitty sandals', 'Cinnamoroll pouch', 'LinaBell headband', 'Pochacco mini figure', 'Lotso tote bag', 'Blind box · Sweet series', 'Ribbon phone strap']
-const PAYMENT = ['จ่ายเต็ม', 'จ่ายเต็ม', 'มัดจำ', 'ยังไม่ได้ชำระ']
-const SHIPPING = ['ส่งแล้ว', 'รอเข้าไทย', 'สั่งแล้ว', 'ยังไม่ได้สั่ง']
-
-function seeded(seed: number) {
-  let value = seed % 2147483647
-  if (value <= 0) value += 2147483646
-  return () => (value = (value * 16807) % 2147483647) / 2147483647
-}
 
 // LINE OA contacts: about half have a profile photo. Some display names differ from the
 // sheet name on purpose ("Pound 🐻" vs "pound") to exercise loose name matching.
@@ -36,50 +23,6 @@ function avatarSvg(index: number) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><rect width="120" height="120" fill="${color}"/><circle cx="60" cy="48" r="22" fill="#fff" opacity=".85"/><path d="M20 118c4-26 20-38 40-38s36 12 40 38z" fill="#fff" opacity=".85"/><text x="60" y="56" text-anchor="middle" font-family="Arial" font-weight="700" font-size="24" fill="${color}">${letter}</text></svg>`
 }
 
-function csvCell(value: string | number) {
-  const text = String(value)
-  return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
-}
-
-function buildSheetCsv(gid: string) {
-  const random = seeded(Number(gid.slice(-6)) || 7)
-  const pick = <T,>(list: T[]) => list[Math.floor(random() * list.length)]
-  const headers = ['วันที่', 'ชื่อไลน์', 'ชื่อจริง', 'รายการ', 'จำนวน', 'ราคาขาย', 'BANK', 'ราคามัดจำ', 'ต้นทุน(บาท)', 'กำไรสุทธิ', 'Sweetie Image Data', 'Sweetie Payment Status', 'Sweetie Shipping Status']
-  const rows: (string | number)[][] = [headers]
-  const orderCount = gid === '905302264' ? 0 : 14 + Math.floor(random() * 14)
-  for (let order = 0; order < orderCount; order += 1) {
-    const day = Math.min(28, 1 + Math.floor((order / orderCount) * 28))
-    const who = Math.floor(random() * LINE_NAMES.length)
-    const lines = 1 + Math.floor(random() * 3)
-    const payment = pick(PAYMENT)
-    const shipping = pick(SHIPPING)
-    const missingCost = random() < 0.12
-    for (let line = 0; line < lines; line += 1) {
-      const quantity = 1 + Math.floor(random() * 2)
-      const sale = (190 + Math.floor(random() * 12) * 60) * quantity
-      const cost = Math.round(sale * (0.55 + random() * 0.25))
-      const image = `/order-images/image${1 + Math.floor(random() * 520)}.webp`
-      const paid = payment === 'จ่ายเต็ม' ? sale : payment === 'มัดจำ' ? Math.round(sale / 2) : 0
-      rows.push([
-        line === 0 ? String(day) : '',
-        line === 0 ? LINE_NAMES[who] : '',
-        line === 0 ? CUSTOMERS[who] : '',
-        pick(ITEMS),
-        quantity,
-        sale,
-        paid,
-        Math.round(sale / 2),
-        missingCost ? '' : cost,
-        missingCost ? '' : sale - cost,
-        JSON.stringify([image]),
-        line === 0 ? payment : '',
-        line === 0 ? shipping : '',
-      ])
-    }
-  }
-  return rows.map((row) => row.map(csvCell).join(',')).join('\n')
-}
-
 function json(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   response.writeHead(status, { 'content-type': 'application/json', ...headers })
   response.end(JSON.stringify(body))
@@ -94,9 +37,32 @@ async function readBody(request: IncomingMessage) {
 export function mockApi(): Plugin {
   let snapshot: Record<string, unknown> | null = null
   const csvByGid = new Map<string, string>()
-  const csvFor = (gid: string) => {
-    if (!csvByGid.has(gid)) csvByGid.set(gid, SHEET_GIDS.includes(gid) ? buildSheetCsv(gid) : 'วันที่,ชื่อไลน์,รายการ')
-    return csvByGid.get(gid) as string
+  const savedAddresses = new Map<string, unknown>()
+  let realLoaded: Promise<{ handlers: Record<string, (request: Request) => Promise<Response>>; cookie: string; origin: string }> | null = null
+  const realFunctions = (server: { ssrLoadModule: (id: string) => Promise<Record<string, any>> }) => {
+    realLoaded ??= (async () => {
+      process.env.SWEETIE_ADMIN_USERNAME = 'mock-admin'
+      process.env.SWEETIE_SESSION_SECRET = 'mock-session-secret'
+      const [products, orders, contacts, sheets, session, database, memory] = await Promise.all([
+        server.ssrLoadModule('/netlify/functions/products.mjs'),
+        server.ssrLoadModule('/netlify/functions/orders.mjs'),
+        server.ssrLoadModule('/netlify/functions/line-contacts.mjs'),
+        server.ssrLoadModule('/netlify/functions/sheets.mjs'),
+        server.ssrLoadModule('/netlify/lib/session.mjs'),
+        server.ssrLoadModule('/netlify/lib/database.mjs'),
+        server.ssrLoadModule('/tests/helpers/memory-database.mjs'),
+      ])
+      const adapter = memory.createMemoryDatabaseAdapter()
+      const saveContactAddress = adapter.saveContactAddress?.bind(adapter)
+      adapter.saveContactAddress = async (lineUserId: string, address: unknown) => { savedAddresses.set(lineUserId, address); return saveContactAddress ? saveContactAddress(lineUserId, address) : true }
+      database.setDatabaseAdapterForTests(adapter)
+      return {
+        handlers: { products: products.default, orders: orders.default, 'line-contacts': contacts.default, sheets: sheets.default },
+        cookie: `sweetie_session=${session.createSessionToken('mock-admin', 'mock-session-secret')}`,
+        origin: 'http://mock.local',
+      }
+    })()
+    return realLoaded
   }
   return {
     name: 'sweetie-mock-api',
@@ -130,18 +96,40 @@ export function mockApi(): Plugin {
             csvByGid.set(sheetId, 'วันที่,ชื่อไลน์,รายการ')
             return json(response, 201, { ok: true, sheet: { sheetId, title: body.name } })
           }
-          const csv = csvFor(url.searchParams.get('gid') ?? '')
-          const [header, ...rows] = csv.split('\n')
-          const offset = Number(url.searchParams.get('offset') ?? 0)
-          const limit = Number(url.searchParams.get('limit') ?? 120)
-          response.writeHead(200, { 'content-type': 'text/csv; charset=utf-8' })
-          return response.end([header, ...rows.slice(offset, offset + limit)].join('\n'))
+          // Order pages come from the real function, so orders saved in the mock show up on every screen.
+          const real = await realFunctions(server)
+          const result: Response = await real.handlers.sheets(new Request(`${real.origin}${url.pathname}${url.search}`, { headers: { cookie: real.cookie, origin: real.origin } }))
+          response.writeHead(result.status, { 'content-type': 'application/json' })
+          return response.end(await result.text())
         }
-        if (url.pathname === '/api/orders') {
-          await readBody(request)
-          return json(response, 200, { ok: true, orderId: `mock-${Date.now()}`, rowNumbers: [] })
+        // Stock, orders and saved addresses run the real Netlify functions against the in-memory test database.
+        if (url.pathname === '/api/products' || url.pathname === '/api/orders' || (url.pathname === '/api/line-contacts' && method === 'PUT')) {
+          const real = await realFunctions(server)
+          const body = method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(await readBody(request))
+          const name = url.pathname.slice(5) as 'products' | 'orders' | 'line-contacts' | 'sheets'
+          const result: Response = await real.handlers[name](new Request(`${real.origin}${url.pathname}${url.search}`, { method, headers: { cookie: real.cookie, origin: real.origin, 'content-type': 'application/json' }, body }))
+          response.writeHead(result.status, { 'content-type': 'application/json' })
+          return response.end(await result.text())
         }
-        if (url.pathname === '/api/line-contacts') return json(response, 200, { contacts: CONTACTS })
+        if (url.pathname === '/api/line-chat') {
+          if (method !== 'GET') { await readBody(request); return json(response, 200, { ok: true }) }
+          if (url.searchParams.get('content')) {
+            const { readFile } = await import('node:fs/promises')
+            response.writeHead(200, { 'content-type': 'image/png' })
+            return response.end(await readFile(new URL('../src/assets/haul-category.png', import.meta.url)))
+          }
+          const contact = CONTACTS[1]
+          const now = Date.now()
+          const messages = [
+            { messageId: 'm1', lineUserId: contact.lineUserId, sender: 'customer', type: 'text', text: 'สนใจกระเป๋าโบว์ชมพูค่ะ', payload: {}, timestamp: now - 600000 },
+            { messageId: 'm2', lineUserId: contact.lineUserId, sender: 'admin', type: 'text', text: 'ได้เลยค่ะ ขอที่อยู่จัดส่งด้วยนะคะ', payload: {}, timestamp: now - 500000 },
+            { messageId: 'm3', lineUserId: contact.lineUserId, sender: 'customer', type: 'text', text: 'คุณพลอย ทดสอบ\n081-234-5678\n12/3 ซอยทดสอบ ถนนตัวอย่าง แขวงทดลอง เขตจำลอง กรุงเทพฯ 10500', payload: {}, timestamp: now - 400000 },
+            { messageId: 'm4', lineUserId: contact.lineUserId, sender: 'customer', type: 'image', text: '', payload: {}, timestamp: now - 300000 },
+          ]
+          if (url.searchParams.get('userId')) return json(response, 200, { messages: url.searchParams.get('before') ? [] : messages, hasMore: false, contact })
+          return json(response, 200, { threads: [{ lineUserId: contact.lineUserId, displayName: contact.displayName, pictureUrl: contact.pictureUrl, lastMessage: { text: messages[2].text, type: 'text', sender: 'customer', timestamp: messages[2].timestamp }, unreadCount: 1 }] })
+        }
+        if (url.pathname === '/api/line-contacts') return json(response, 200, { contacts: CONTACTS.map((contact) => ({ ...contact, address: savedAddresses.get(contact.lineUserId) ?? null })) })
         const avatar = /^\/api\/mock-avatar\/(\d+)\.svg$/.exec(url.pathname)
         if (avatar) {
           response.writeHead(200, { 'content-type': 'image/svg+xml' })

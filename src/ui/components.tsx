@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { BarChart3, ChevronLeft, ClipboardList, Home, ImagePlus, MessageCircle, Package, Settings, X } from 'lucide-react'
+import { Ban, BarChart3, Check, ChevronLeft, CircleHelp, ClipboardCheck, ClipboardList, Clock3, Coins, Home, House, ImagePlus, LayoutGrid, List, MessageCircle, Package, PackageCheck, Plane, Settings, ShoppingBag, Truck, X, type LucideIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import sweetieLogo from '../assets/sweetie-logo.webp'
@@ -47,10 +47,23 @@ export function StatusBadge({ status = '', type, label }: { status?: string; typ
   if (type === 'quantity') return <span className="status-badge quantity">{label}</span>
   const text = type === 'payment' ? paymentStatusLabel(status, t) : shippingStatusLabel(status, t)
   const className = type === 'payment' ? paymentBadgeClass(status) : shippingBadgeClass(status)
-  const emoji = type === 'payment'
-    ? status === 'จ่ายเต็ม' ? '✅' : status === 'มัดจำ' ? '💰' : status === 'ยังไม่ได้ชำระ' ? '⏳' : '❔'
-    : status === 'ส่งแล้ว' ? '📦' : status === 'รอเข้าไทย' ? '🚢' : status === 'ถึงไทยแล้ว' ? '🏠' : status === 'รอส่ง' ? '📮' : status === 'สั่งแล้ว' ? '🛍️' : status === 'ยังไม่ได้สั่ง' ? '⏳' : '❔'
-  return <span className={`status-badge ${type} ${className}`}><span className="status-badge-emoji" aria-hidden="true">{emoji}</span>{text}</span>
+  const Icon = statusIcon(type === 'payment' ? className : `ship-${className}`)
+  return <span className={`status-badge ${type} ${className}`}><Icon className="status-badge-icon" size={13} strokeWidth={2.4} aria-hidden="true" />{text}</span>
+}
+
+const STATUS_ICONS: Record<string, LucideIcon> = {
+  all: List, paid: Check, unpaid: Clock3, deposit: Coins, unlisted: CircleHelp, neutral: CircleHelp,
+  'not-ordered': Clock3, ordered: ShoppingBag, inbound: Plane, arrived: House, ready: Package, packed: PackageCheck, shipped: Truck, closed: ClipboardCheck, cancelled: Ban,
+}
+
+/** Icon for a status filter key, or a shipping badge class prefixed with `ship-`. */
+export function statusIcon(key: string): LucideIcon {
+  return STATUS_ICONS[key.replace(/^ship-/, '')] ?? CircleHelp
+}
+
+export function StatusFilterIcon({ filter }: { filter: string }) {
+  const Icon = statusIcon(filter)
+  return <Icon size={14} strokeWidth={2.4} aria-hidden="true" />
 }
 
 /** Product photo that falls back to the shop placeholder when missing or broken. */
@@ -93,7 +106,8 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const isStock = location.pathname === '/admin/stock'
   const { totalUnread } = useChat()
   const isOrders = location.pathname === '/admin/orders' || location.pathname.startsWith('/admin/sheets/')
-  const items = [
+  const isManage = location.pathname === '/admin/manage' || isAnalytics || isImage || isSettings
+  const allItems = [
     { key: 'home', path: '/admin/home', active: isHome, icon: <Home size={23} fill={isHome ? 'currentColor' : 'none'} /> },
     { key: 'orders', path: '/admin/orders', active: isOrders, icon: <ClipboardList size={23} /> },
     { key: 'stock', path: '/admin/stock', active: isStock, icon: <Package size={23} /> },
@@ -102,6 +116,8 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
     { key: 'image', path: '/admin/image', active: isImage, icon: <ImagePlus size={23} /> },
     { key: 'settings', path: '/admin/settings', active: isSettings, icon: <Settings size={23} /> },
   ]
+  // The phone bar keeps five tabs; analytics, image and settings live under "Manage". The desktop sidebar has room for all.
+  const items = desktop ? allItems : [...allItems.slice(0, 4), { key: 'manage', path: '/admin/manage', active: isManage, icon: <LayoutGrid size={23} /> }]
 
   return (
     <nav className={desktop ? 'desktop-sidebar' : 'bottom-nav'} aria-label={t('nav.label')}>

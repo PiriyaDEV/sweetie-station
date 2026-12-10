@@ -56,7 +56,7 @@ export default async function handler(request) {
       const snapshot = await readOrMigrateSnapshot()
       return jsonResponse(200, { snapshot, storage: 'netlify-database' }, headers)
     } catch {
-      return jsonResponse(500, { error: 'Could not read app data from Netlify Database.' }, headers)
+      return jsonResponse(500, { error: 'Could not read app data.' }, headers)
     }
   }
 
@@ -81,6 +81,6 @@ export default async function handler(request) {
     const result = await writeAppState(snapshot)
     return jsonResponse(200, { ok: true, updatedAt: result.updatedAt, storage: 'netlify-database' }, headers)
   } catch {
-    return jsonResponse(500, { error: 'Could not save app data to Netlify Database.' }, headers)
+    return jsonResponse(500, { error: 'Could not save app data.' }, headers)
   }
 }

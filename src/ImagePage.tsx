@@ -3,6 +3,7 @@ import { AlignCenter, AlignLeft, AlignRight, ClipboardPaste, Copy, Download, Ima
 import { useTranslation } from 'react-i18next'
 import { BottomNavigation, ScreenHeader } from './ui/components'
 import { ImageSettingsDialog } from './ui/ImageSettingsDialog'
+import { useNavigate } from 'react-router'
 import sweetieLogo from './assets/sweetie-logo.webp'
 
 type TextAlignment = 'left' | 'center' | 'right'
@@ -311,6 +312,7 @@ async function createCaptionedImage(imageUrl: string, spec: RenderSpec) {
 }
 
 export default function ImagePage() {
+  const navigate = useNavigate()
   const { t } = useTranslation()
   const [isTouch] = useState(isTouchDevice)
   const [images, setImages] = useState<LocalImage[]>([])
@@ -741,7 +743,7 @@ export default function ImagePage() {
 
   return (
     <section className="app-screen image-tool-screen" aria-label={t('image.title')}>
-      <ScreenHeader subtitle={t('image.title')} />
+      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('image.title')} />
       <div className="screen-surface">
         <div className="surface-scroll image-tool-scroll">
           <div className="image-tool-content">

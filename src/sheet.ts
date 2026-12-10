@@ -24,12 +24,38 @@ export type SheetOrderLine = {
   profitPercent: number | null
   costRMB?: number | null
   costTHB?: number | null
+  /** A preorder item's rough cost from its product, shown as an estimated profit until the real cost is known. */
+  estCost?: number | null
   /** Set when the item was picked from stock; saving the order adjusts that product's stock. */
   productId?: string
   /** Ready to ship (cost known now) or a preorder (cost added once bought). Missing means preorder. */
   fulfillment?: 'ready' | 'preorder'
   images: string[]
   attributes: SheetLineAttribute[]
+}
+
+export type ShipMethod = 'registered' | 'ems' | 'grab'
+export type FlowStep = 'ordered' | 'purchased' | 'arrived' | 'shipMethod' | 'packed' | 'shipped' | 'closed'
+export type OrderPayment = { id: string; amount: number; at: number; note?: string }
+export type OrderAddress = { name: string; phone: string; text: string }
+
+/** Everything about where an order is in its flow. Refunds are payments with a negative amount. */
+export type OrderFlow = {
+  v?: 2
+  step: FlowStep
+  depositRequired: number
+  payments: OrderPayment[]
+  shipMethod: ShipMethod
+  shipFee: number
+  giftWrap: boolean
+  giftWrapped?: boolean
+  chinaShip: number | null
+  intlShip: number | null
+  address: OrderAddress | null
+  cancelled?: { at: number; reason: string; refund: number; restockPreorder: boolean } | null
+  restockedLotIds?: string[]
+  /** Took items from the stock count used before lots; edits leave that stock as it is. */
+  legacyStock?: boolean
 }
 
 export type SheetOrder = {
@@ -57,6 +83,8 @@ export type SheetOrder = {
   isLocal?: boolean
   isOverride?: boolean
   updatedAt?: number
+  /** Missing on orders made before the order flow; see flowOf(). */
+  flow?: Partial<OrderFlow>
 }
 
 export type MonthlyExpenseCategory = 'shipping' | 'packaging' | 'ads' | 'other'

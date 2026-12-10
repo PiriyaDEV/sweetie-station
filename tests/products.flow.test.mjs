@@ -16,63 +16,127 @@ const origin = 'https://synthetic.local'
 const cookie = `sweetie_session=${createSessionToken('qa-admin', process.env.SWEETIE_SESSION_SECRET)}`
 const call = (method, body, query = '') => handler(new Request(`${origin}/api/products${query}`, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }))
 
-test('admin can add, edit, list and delete stock products', async () => {
-  assert.equal((await handler(new Request(`${origin}/api/products`))).status, 401)
-  assert.equal((await call('POST', { product: { name: '', price: 1, stock: 1 } })).status, 400)
-  assert.equal((await call('POST', { product: { name: 'Bag', price: -1, stock: 1 } })).status, 400)
+const saveOrder = (method, order) => ordersHandler(new Request(`${origin}/api/orders`, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ gid: 'dec', order }) }))
+const flow = (extra = {}) => ({ step: 'ordered', payments: [], depositRequired: 0, shipMethod: 'registered', shipFee: 0, giftWrap: false, chinaShip: null, intlShip: null, address: null, ...extra })
 
-  const created = await call('POST', { product: { name: ' Blue ribbon pouch ', price: '450', costRMB: '38.5', stock: '3', image: 'data:image/webp;base64,AAAA' } })
+test('products are tagged preorder, ready to ship or both', async () => {
+  assert.equal((await handler(new Request(`${origin}/api/products`))).status, 401)
+  assert.equal((await call('POST', { product: { name: '', isReady: true } })).status, 400)
+  assert.equal((await call('POST', { product: { name: 'Bag', isReady: false, isPreorder: false } })).status, 400)
+  assert.equal((await call('POST', { product: { name: 'Bag', isPreorder: true } })).status, 400, 'a preorder needs its price')
+
+  const created = await call('POST', { product: { name: ' Blue ribbon pouch ', isPreorder: true, isReady: true, preorderPrice: '420', preorderEstCost: '250', price: '450', image: 'data:image/webp;base64,AAAA' } })
   assert.equal(created.status, 201)
   const { product } = await created.json()
-  assert.deepEqual({ name: product.name, price: product.price, costRMB: product.costRMB, stock: product.stock }, { name: 'Blue ribbon pouch', price: 450, costRMB: 38.5, stock: 3 })
-
-  const updated = await call('PUT', { product: { ...product, stock: 1, costRMB: '' } })
+  assert.deepEqual(
+    { name: product.name, isPreorder: product.isPreorder, isReady: product.isReady, preorderPrice: product.preorderPrice, preorderEstCost: product.preorderEstCost, price: product.price, stock: product.stock, lots: product.lots },
+    { name: 'Blue ribbon pouch', isPreorder: true, isReady: true, preorderPrice: 420, preorderEstCost: 250, price: 450, stock: 0, lots: [] },
+  )
+  const updated = await call('PUT', { product: { ...product, isReady: false } })
   assert.equal(updated.status, 200)
-  assert.deepEqual(((await updated.json()).product), { ...product, stock: 1, costRMB: null, updatedAt: (await (await call('GET')).json()).products[0].updatedAt })
+  assert.equal((await updated.json()).product.isReady, false)
   assert.equal((await call('PUT', { product: { ...product, id: 'product-missing' } })).status, 404)
-
   assert.equal((await call('DELETE', null, `?id=${product.id}`)).status, 200)
   assert.deepEqual((await (await call('GET')).json()).products, [])
 })
 
-test('saving an order takes picked items out of stock, and edits only move the difference', async () => {
-  const { product } = await (await call('POST', { product: { name: 'Charm', price: 120, stock: 3 } })).json()
-  const stockNow = async () => (await (await call('GET')).json()).products.find((item) => item.id === product.id).stock
-  const line = (quantity, extra = {}) => ({ itemName: 'Charm', quantity, salePrice: 120 * quantity, bankAmount: 0, depositAmount: 0, profitAmount: null, profitPercent: null, images: [], attributes: [], productId: product.id, ...extra })
-  const saveOrder = (method, order) => ordersHandler(new Request(`${origin}/api/orders`, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ gid: 'dec', order }) }))
+test('stock is added in lots, and orders take the oldest lot first at that lot’s own cost', async () => {
+  const { product } = await (await call('POST', { product: { name: 'Bear keyring', isReady: true, price: 390 } })).json()
+  const lotA = await call('POST', { lot: { productId: product.id, qty: 2, costRMB: 45, rate: 5, chinaShip: 20, receivedAt: 1000 } })
+  assert.equal(lotA.status, 201)
+  const lotB = await (await call('POST', { lot: { productId: product.id, qty: 5, costRMB: 45, rate: 5.2, chinaShip: 25, salePrice: 390, receivedAt: 2000 } })).json()
+  assert.deepEqual(lotB.product.lots.map((lot) => [lot.qtyIn, lot.costTHB, lot.unitCost]), [[2, 225, 235], [5, 234, 239]])
+  assert.equal(lotB.product.stock, 7)
+  assert.equal((await call('POST', { lot: { productId: product.id, qty: 0, costTHB: 1 } })).status, 400)
 
-  const created = await saveOrder('POST', { lineName: 'pound', lines: [line(2)] })
+  const stockNow = async () => (await (await call('GET')).json()).products.find((item) => item.id === product.id)
+  const line = (quantity) => ({ itemName: 'Bear keyring', quantity, salePrice: 390 * quantity, images: [], attributes: [], productId: product.id, fulfillment: 'ready' })
+
+  const created = await saveOrder('POST', { lineName: 'mint', lines: [line(3)], flow: flow({ payments: [{ amount: 1170 }] }) })
   assert.equal(created.status, 201)
-  const { orderId } = await created.json()
-  assert.equal(await stockNow(), 1)
+  const { orderId, order } = await created.json()
+  assert.equal(order.lines[0].costTHB, 2 * 235 + 239)
+  assert.equal(order.profitAmount, 1170 - 709)
+  assert.equal(order.paymentStatus, 'จ่ายเต็ม')
+  assert.equal(order.shippingStatus, 'รอส่ง')
+  assert.deepEqual((await stockNow()).lots.map((lot) => lot.qtyLeft), [0, 4])
 
-  assert.equal((await saveOrder('PUT', { id: orderId, lineName: 'pound', lines: [line(3)] })).status, 200)
-  assert.equal(await stockNow(), 0)
+  // An edit gives the units back and takes them again, so the cost stays FIFO.
+  const smaller = await (await saveOrder('PUT', { id: orderId, lineName: 'mint', lines: [line(1)], flow: flow() })).json()
+  assert.equal(smaller.order.lines[0].costTHB, 235)
+  assert.deepEqual((await stockNow()).lots.map((lot) => lot.qtyLeft), [1, 5])
 
-  const tooMany = await saveOrder('PUT', { id: orderId, lineName: 'pound', lines: [line(5)] })
+  const tooMany = await saveOrder('PUT', { id: orderId, lineName: 'mint', lines: [line(8)], flow: flow() })
   assert.equal(tooMany.status, 409)
-  assert.deepEqual((await tooMany.json()).products, [{ id: product.id, name: 'Charm', stock: 0 }])
-  assert.equal(await stockNow(), 0)
+  assert.deepEqual((await tooMany.json()).products, [{ id: product.id, name: 'Bear keyring', stock: 7 }])
+  assert.equal((await stockNow()).stock, 6)
 
-  // Swapping the item for one not from stock gives the units back.
-  assert.equal((await saveOrder('PUT', { id: orderId, lineName: 'pound', lines: [line(1, { productId: undefined, itemName: 'Custom' })] })).status, 200)
-  assert.equal(await stockNow(), 3)
+  // Lots something was taken from cannot be deleted; untouched ones can.
+  const [usedLot, freshLot] = (await stockNow()).lots
+  assert.equal((await call('DELETE', null, `?lot=${usedLot.id}`)).status, 409)
+  const removed = await call('POST', { remove: { productId: product.id, qty: 1, reason: 'ชำรุด' } })
+  assert.equal(removed.status, 200)
+  assert.deepEqual((await removed.json()).product.lots.map((lot) => lot.qtyLeft), [0, 5])
+  assert.equal((await call('POST', { remove: { productId: product.id, qty: 1 } })).status, 400, 'a reason is required')
+
+  // Cancelling gives the stock back and records the refund; a cancelled order is final.
+  const cancelled = await (await saveOrder('PUT', { id: orderId, lineName: 'mint', lines: [line(1)], flow: flow({ payments: [{ amount: 390 }, { amount: -390 }], cancelled: { reason: 'ลูกค้ายกเลิก', refund: 390 } }) })).json()
+  assert.equal(cancelled.order.shippingStatus, 'ยกเลิก')
+  assert.equal(cancelled.order.totalSales, 0)
+  assert.equal(cancelled.order.lines.reduce((sum, item) => sum + item.profitAmount, 0), 0, 'a fully refunded order adds no profit to the month')
+  assert.equal((await stockNow()).stock, 6)
+  assert.equal((await saveOrder('PUT', { id: orderId, lineName: 'mint', lines: [line(1)], flow: flow() })).status, 409)
+  assert.equal((await call('DELETE', null, `?lot=${freshLot.id}`)).status, 200, 'lot B was never taken from')
+  assert.equal((await stockNow()).stock, 1)
 })
 
-test('ready-to-ship items need a cost; preorder items and tracking numbers are saved as given', async () => {
-  const item = (extra) => ({ itemName: 'Bow', quantity: 1, salePrice: 200, bankAmount: 0, depositAmount: 0, profitAmount: null, profitPercent: null, images: [], attributes: [], ...extra })
-  const saveOrder = (method, order) => ordersHandler(new Request(`${origin}/api/orders`, { method, headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ gid: 'dec', order }) }))
+test('a preorder gets its real cost when bought; deposit, shipping and discount set what is still owed', async () => {
+  const { product } = await (await call('POST', { product: { name: 'Satin bow', isPreorder: true, isReady: false, preorderPrice: 700, preorderEstCost: 400 } })).json()
+  const line = (extra = {}) => ({ itemName: 'Satin bow', quantity: 2, salePrice: 1400, estCost: 800, images: [], attributes: [], productId: product.id, fulfillment: 'preorder', ...extra })
+  const order = { lineName: 'mint', campaignDiscount: 100, exchangeRate: 5.1, lines: [line()] }
 
-  const missingCost = await saveOrder('POST', { lineName: 'pound', lines: [item({ fulfillment: 'ready', costRMB: null })] })
+  const created = await (await saveOrder('POST', { ...order, flow: flow({ depositRequired: 500, payments: [{ amount: 500 }] }) })).json()
+  assert.equal(created.order.profitAmount, null, 'no real cost yet')
+  assert.equal(created.order.paymentStatus, 'มัดจำ')
+  assert.equal(created.order.depositTotal, 800)
+  assert.equal(created.order.shippingStatus, 'ยังไม่ได้สั่ง')
+  assert.equal(created.order.lines[0].estCost, 800)
+
+  const arrived = await (await saveOrder('PUT', { ...order, id: created.orderId, lines: [line({ costRMB: 90 })], flow: flow({ step: 'shipMethod', depositRequired: 500, payments: [{ amount: 500 }], chinaShip: 30, intlShip: 65, shipMethod: 'ems', shipFee: 30, giftWrap: true }) })).json()
+  assert.equal(arrived.order.lines[0].costTHB, 918)
+  assert.equal(arrived.order.profitAmount, 1400 - 918 - 100 - 30 - 65)
+  assert.equal(arrived.order.depositTotal, 1300 + 30 - 500)
+  assert.equal(arrived.order.shippingStatus, 'ถึงไทยแล้ว')
+
+  // Cancelled after buying: putting the goods into stock makes a lot at their real cost instead of a loss.
+  const cancelled = await (await saveOrder('PUT', { ...order, id: created.orderId, lines: [line({ costRMB: 90 })], flow: flow({ step: 'arrived', payments: [{ amount: 500 }], chinaShip: 30, intlShip: 65, cancelled: { reason: 'ลูกค้ายกเลิก', refund: 0, restockPreorder: true } }) })).json()
+  assert.equal(cancelled.order.flow.restockedLotIds.length, 1)
+  assert.equal(cancelled.order.profitAmount, 500 - 95)
+  assert.equal(cancelled.order.lines.reduce((sum, item) => sum + item.profitAmount, 0) - cancelled.order.campaignDiscount, 500 - 95)
+  const stocked = (await (await call('GET')).json()).products.find((item) => item.id === product.id)
+  assert.deepEqual(stocked.lots.map((lot) => [lot.qtyIn, lot.unitCost]), [[2, 459]])
+})
+
+test('ready items not from stock still need a cost; bad flows are refused', async () => {
+  const item = (extra) => ({ itemName: 'Bow', quantity: 1, salePrice: 200, images: [], attributes: [], ...extra })
+  const missingCost = await saveOrder('POST', { lineName: 'pound', lines: [item({ fulfillment: 'ready', costRMB: null })], flow: flow() })
   assert.equal(missingCost.status, 400)
   assert.equal((await missingCost.json()).code, 'ready_cost_required')
+  assert.equal((await saveOrder('POST', { lineName: 'pound', lines: [item({})], flow: flow({ payments: [{ amount: 'x' }] }) })).status, 400)
+  assert.equal((await saveOrder('POST', { lineName: 'pound', lines: [item({})], flow: flow({ shipFee: -1 }) })).status, 400)
+  const shipped = await (await saveOrder('POST', { lineName: 'pound', trackingNo: 'TH123', lines: [item({})], flow: flow({ step: 'shipped', shipMethod: 'grab', shipFee: 50 }) })).json()
+  assert.equal(shipped.order.flow.shipFee, 0, 'Grab is paid by the customer on delivery')
+  assert.equal(shipped.order.trackingNo, 'TH123')
+  assert.equal((await saveOrder('POST', { lineName: 'pound', trackingNo: 'x'.repeat(121), lines: [item({})] })).status, 400)
+})
 
-  const created = await saveOrder('POST', { lineName: 'pound', shippingStatus: 'ยังไม่ได้สั่ง', lines: [item({ fulfillment: 'ready', costRMB: 20 }), item({ fulfillment: 'preorder', costRMB: null })] })
-  assert.equal(created.status, 201)
-  const { orderId } = await created.json()
-  const shipped = await saveOrder('PUT', { id: orderId, lineName: 'pound', shippingStatus: 'ส่งแล้ว', trackingNo: 'TH123', lines: [item({ fulfillment: 'ready', costRMB: 20 }), item({ fulfillment: 'preorder', costRMB: 35 })] })
-  assert.equal(shipped.status, 200)
-  assert.equal((await saveOrder('PUT', { id: orderId, lineName: 'pound', trackingNo: 'x'.repeat(121), lines: [item({})] })).status, 400)
+test('a customer’s address is remembered for their next order', async () => {
+  const { default: contactsHandler } = await import('../netlify/functions/line-contacts.mjs')
+  const put = (body) => contactsHandler(new Request(`${origin}/api/line-contacts`, { method: 'PUT', headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  assert.equal((await put({ lineUserId: 'U0123', address: { text: '' } })).status, 400)
+  assert.equal((await put({ lineUserId: 'U0123', address: { name: 'Synthetic Person', phone: '0800000000', text: '1 Example Road' } })).status, 200)
+  const contacts = (await (await contactsHandler(new Request(`${origin}/api/line-contacts`, { headers: { cookie } }))).json()).contacts
+  assert.deepEqual(contacts.find((contact) => contact.lineUserId === 'U0123').address, { name: 'Synthetic Person', phone: '0800000000', text: '1 Example Road' })
 })
 
 test.after(() => {

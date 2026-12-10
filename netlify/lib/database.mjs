@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getDatabase } from '@netlify/database'
+import { allocateFifo, settleOrder, stepRank, usesLots } from './order-flow.mjs'
 
 let testAdapter
 let cachedPool
@@ -58,6 +59,7 @@ function asOrder(row, lines) {
     isOverride: row.source_type === 'override',
     isLocal: row.source_type === 'app',
     updatedAt: numeric(row.updated_at),
+    flow: row.flow && typeof row.flow === 'object' ? row.flow : undefined,
   }
 }
 
@@ -78,6 +80,27 @@ export async function writeAppState(snapshot) {
   return { updatedAt }
 }
 
+function asOrderLine(line) {
+  return {
+    row: numeric(line.source_row),
+    itemName: line.item_name || '',
+    imageName: line.image_name || undefined,
+    quantity: numeric(line.quantity),
+    salePrice: numeric(line.sale_price),
+    bankAmount: numeric(line.bank_amount),
+    depositAmount: numeric(line.deposit_amount),
+    profitAmount: line.profit_amount == null ? null : numeric(line.profit_amount),
+    profitPercent: line.profit_percent == null ? null : numeric(line.profit_percent),
+    costRMB: line.cost_rmb == null ? null : numeric(line.cost_rmb),
+    costTHB: line.cost_thb == null ? null : numeric(line.cost_thb),
+    estCost: line.est_cost == null ? null : numeric(line.est_cost),
+    productId: line.product_id || undefined,
+    fulfillment: line.fulfillment === 'ready' ? 'ready' : 'preorder',
+    images: resolveOrderLineImages({ sourceType: line.source_type, lineImages: line.line_images, sourceImages: line.source_images }),
+    attributes: Array.isArray(line.attributes) ? line.attributes : [],
+  }
+}
+
 export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
   if (testAdapter) return testAdapter.listOrdersPage(sheetId, offset, limit)
   const db = pool()
@@ -87,7 +110,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     `SELECT id, sheet_id, sheet_row, day, line_name, line_user_id, customer_name,
             payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
             gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent,
-            quantity, source_type, updated_at, tracking_no
+            quantity, source_type, updated_at, tracking_no, flow
        FROM orders WHERE sheet_id = $1
       ORDER BY sheet_row ASC, id ASC OFFSET $2 LIMIT $3`,
     [sheetId, offset, limit],
@@ -98,7 +121,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     const linesResult = await db.query(
       `SELECT l.order_id, l.id, l.line_index, l.source_row, l.item_name, l.image_name,
               l.quantity, l.sale_price, l.bank_amount, l.deposit_amount, l.profit_amount,
-              l.profit_percent, l.cost_rmb, l.cost_thb, l.product_id, l.fulfillment, o.source_type,
+              l.profit_percent, l.cost_rmb, l.cost_thb, l.est_cost, l.product_id, l.fulfillment, o.source_type,
               l.images AS line_images, r.images AS source_images, l.attributes
          FROM order_lines l
          JOIN orders o ON o.id = l.order_id
@@ -108,25 +131,7 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
       [ids],
     )
     linesByOrder = new Map(ids.map((id) => [id, []]))
-    for (const line of linesResult.rows) {
-      linesByOrder.get(line.order_id)?.push({
-        row: numeric(line.source_row),
-        itemName: line.item_name || '',
-        imageName: line.image_name || undefined,
-        quantity: numeric(line.quantity),
-        salePrice: numeric(line.sale_price),
-        bankAmount: numeric(line.bank_amount),
-        depositAmount: numeric(line.deposit_amount),
-        profitAmount: line.profit_amount == null ? null : numeric(line.profit_amount),
-        profitPercent: line.profit_percent == null ? null : numeric(line.profit_percent),
-        costRMB: line.cost_rmb == null ? null : numeric(line.cost_rmb),
-        costTHB: line.cost_thb == null ? null : numeric(line.cost_thb),
-        productId: line.product_id || undefined,
-        fulfillment: line.fulfillment === 'ready' ? 'ready' : 'preorder',
-        images: resolveOrderLineImages({ sourceType: line.source_type, lineImages: line.line_images, sourceImages: line.source_images }),
-        attributes: Array.isArray(line.attributes) ? line.attributes : [],
-      })
-    }
+    for (const line of linesResult.rows) linesByOrder.get(line.order_id)?.push(asOrderLine(line))
   }
   const orders = orderResult.rows.map((row) => asOrder(row, linesByOrder.get(row.id) || []))
   return {
@@ -144,25 +149,40 @@ export class InsufficientStockError extends Error {
   }
 }
 
-const PRODUCT_ID = /^product-[\w-]{1,80}$/
-
-/** Units per stock product in a list of order lines. */
-export function stockUsage(lines) {
-  const usage = new Map()
-  for (const line of lines) {
-    const productId = typeof line.productId === 'string' && PRODUCT_ID.test(line.productId) ? line.productId : null
-    if (!productId) continue
-    usage.set(productId, (usage.get(productId) ?? 0) + Math.max(0, Math.round(Number(line.quantity) || 0)))
+/** A cancelled order is final: it cannot be edited or reopened. */
+export class OrderCancelledError extends Error {
+  constructor() {
+    super('This order was cancelled and can no longer be changed.')
+    this.name = 'OrderCancelledError'
   }
-  return usage
 }
 
-/** Stock change per product (positive takes stock out) when an order's lines go from `before` to `after`. */
-export function stockDeltas(before, after) {
-  const deltas = new Map()
-  for (const [id, units] of after) deltas.set(id, units - (before.get(id) ?? 0))
-  for (const [id, units] of before) if (!after.has(id)) deltas.set(id, -units)
-  return [...deltas.entries()].filter(([, delta]) => delta !== 0).sort(([a], [b]) => a.localeCompare(b))
+const PRODUCT_ID = /^product-[\w-]{1,80}$/
+
+export function cleanProductId(value) {
+  return typeof value === 'string' && PRODUCT_ID.test(value) ? value : null
+}
+
+/** Units each lot-backed line needs, in line order, as [{ index, productId, qty }]. */
+export function lotDemands(lines, flow) {
+  return lines
+    .map((line, index) => ({ index, productId: cleanProductId(line.productId), qty: Math.max(0, Math.round(Number(line.quantity) || 0)), line }))
+    .filter(({ productId, qty, line }) => productId && qty > 0 && usesLots({ ...line, productId }, flow))
+    .map(({ index, productId, qty }) => ({ index, productId, qty }))
+}
+
+/** Lots of a preorder that was bought and then cancelled, so its goods can be sold from stock. */
+export function restockLotsFor(settled, now) {
+  return settled.lines
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => line.fulfillment !== 'ready' && cleanProductId(line.productId) && line.quantity > 0 && line.costTHB !== null)
+    .map(({ line, index }) => {
+      const unitCost = Math.round((line.costTHB / line.quantity) * 100) / 100
+      return {
+        id: `lot-${randomUUID()}`, productId: line.productId, qtyIn: line.quantity, costRMB: line.costRMB ?? null, rate: settled.exchangeRate ?? null,
+        costTHB: unitCost, chinaShip: 0, unitCost, salePrice: null, note: `คืนจากออเดอร์ที่ยกเลิก (รายการ ${index + 1})`, receivedAt: now,
+      }
+    })
 }
 
 export async function upsertOrder(sheetId, order, isUpdate = false) {
@@ -175,8 +195,52 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
     if (!sheetResult.rows.length) throw new Error('The selected app sheet does not exist.')
     const sheet = sheetResult.rows[0]
     const orderId = String(order.id || `app:${randomUUID()}`)
-    const existingResult = await client.query('SELECT * FROM orders WHERE id = $1 AND sheet_id = $2', [orderId, sheetId])
+    const existingResult = await client.query('SELECT * FROM orders WHERE id = $1 AND sheet_id = $2 FOR UPDATE', [orderId, sheetId])
     const existing = existingResult.rows[0]
+    if (existing?.flow?.cancelled) throw new OrderCancelledError()
+    const flow = order.flow ? { ...order.flow } : null
+    if (flow && existing?.flow?.legacyStock) flow.legacyStock = true
+    const now = Date.now()
+
+    // Give back what this order took from stock, then take it again oldest lot first, so edits and cancels stay exact.
+    const released = await client.query('DELETE FROM stock_moves WHERE order_id = $1 RETURNING lot_id, qty', [orderId])
+    for (const move of released.rows) await client.query('UPDATE stock_lots SET qty_left = qty_left + $2 WHERE id = $1', [move.lot_id, move.qty])
+    const lotCosts = new Map()
+    const short = []
+    const lotsByProduct = new Map()
+    for (const demand of lotDemands(order.lines, flow)) {
+      if (!lotsByProduct.has(demand.productId)) {
+        const lots = await client.query('SELECT id, qty_left, unit_cost FROM stock_lots WHERE product_id = $1 AND qty_left > 0 ORDER BY received_at, created_at, id FOR UPDATE', [demand.productId])
+        lotsByProduct.set(demand.productId, lots.rows.map((row) => ({ id: row.id, qtyLeft: numeric(row.qty_left), unitCost: numeric(row.unit_cost) })))
+      }
+      const lots = lotsByProduct.get(demand.productId)
+      const { takes, short: missing } = allocateFifo(lots, demand.qty)
+      if (missing > 0) {
+        const product = await client.query('SELECT name FROM stock_products WHERE id = $1', [demand.productId])
+        short.push({ id: demand.productId, name: product.rows[0]?.name ?? demand.productId, stock: lots.reduce((sum, lot) => sum + lot.qtyLeft, 0) })
+        continue
+      }
+      let cost = 0
+      for (const take of takes) {
+        lots.find((lot) => lot.id === take.lotId).qtyLeft -= take.qty
+        cost += take.qty * take.unitCost
+        await client.query('UPDATE stock_lots SET qty_left = qty_left - $2 WHERE id = $1', [take.lotId, take.qty])
+        await client.query(
+          'INSERT INTO stock_moves (id, lot_id, product_id, order_id, line_index, qty, unit_cost, reason, at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+          [`move-${randomUUID()}`, take.lotId, demand.productId, orderId, demand.index, take.qty, take.unitCost, 'order', now],
+        )
+      }
+      lotCosts.set(demand.index, Math.round(cost * 100) / 100)
+    }
+    if (short.length) throw new InsufficientStockError(short)
+
+    let saved = flow ? settleOrder(order, flow, lotCosts) : order
+    if (flow?.cancelled?.restockPreorder && stepRank(flow.step) >= stepRank('purchased') && !flow.restockedLotIds?.length) {
+      const lots = restockLotsFor(saved, now)
+      for (const lot of lots) await insertLot(client, lot, now)
+      saved = { ...saved, flow: { ...saved.flow, restockedLotIds: lots.map((lot) => lot.id) } }
+    }
+
     const sourceRow = existing?.sheet_row || (Number(order.sheetRow) > 0 ? Number(order.sheetRow) : null)
     let firstRow = sourceRow
     if (!firstRow) {
@@ -184,14 +248,13 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
       firstRow = Number(rowResult.rows[0]?.next_row || 2)
     }
     const sourceType = existing?.source_type === 'master' || existing?.source_type === 'override' ? 'override' : 'app'
-    const now = Date.now()
     await client.query(
       `INSERT INTO orders (
         id, sheet_id, source_tab_id, source_key, source_type, sheet_row, day, line_name, line_user_id,
         customer_name, payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
         gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent, quantity,
-        sync_run_id, created_at, updated_at, tracking_no
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+        sync_run_id, created_at, updated_at, tracking_no, flow
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27::jsonb)
       ON CONFLICT (id) DO UPDATE SET
         source_type=EXCLUDED.source_type, sheet_row=EXCLUDED.sheet_row, day=EXCLUDED.day,
         line_name=EXCLUDED.line_name, line_user_id=EXCLUDED.line_user_id, customer_name=EXCLUDED.customer_name,
@@ -200,54 +263,45 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
         campaign_discount=EXCLUDED.campaign_discount, gross_sales=EXCLUDED.gross_sales,
         total_sales=EXCLUDED.total_sales, bank_total=EXCLUDED.bank_total, deposit_total=EXCLUDED.deposit_total,
         profit_amount=EXCLUDED.profit_amount, profit_percent=EXCLUDED.profit_percent,
-        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at, tracking_no=EXCLUDED.tracking_no`,
+        quantity=EXCLUDED.quantity, updated_at=EXCLUDED.updated_at, tracking_no=EXCLUDED.tracking_no, flow=EXCLUDED.flow`,
       [
         orderId, sheetId, existing?.source_tab_id ?? sheet.source_tab_id ?? null, existing?.source_key ?? null,
-        sourceType, firstRow, String(order.day ?? ''), String(order.lineName ?? ''), order.lineUserId ?? null,
-        String(order.customerName ?? ''), String(order.paymentStatus ?? ''), String(order.shippingStatus ?? ''),
-        order.exchangeRate ?? null, Boolean(order.isCampaign), Number(order.campaignDiscount) || 0,
-        Number(order.grossSales ?? order.totalSales) || 0, Number(order.totalSales) || 0,
-        Number(order.bankTotal) || 0, Number(order.depositTotal) || 0, order.profitAmount ?? null,
-        order.profitPercent ?? null, Number(order.quantity) || 0, existing?.sync_run_id ?? null,
-        existing?.created_at ?? now, now, String(order.trackingNo ?? '').trim().slice(0, 120),
+        sourceType, firstRow, String(saved.day ?? ''), String(saved.lineName ?? ''), saved.lineUserId ?? null,
+        String(saved.customerName ?? ''), String(saved.paymentStatus ?? ''), String(saved.shippingStatus ?? ''),
+        saved.exchangeRate ?? null, Boolean(saved.isCampaign), Number(saved.campaignDiscount) || 0,
+        Number(saved.grossSales ?? saved.totalSales) || 0, Number(saved.totalSales) || 0,
+        Number(saved.bankTotal) || 0, Number(saved.depositTotal) || 0, saved.profitAmount ?? null,
+        saved.profitPercent ?? null, Number(saved.quantity) || 0, existing?.sync_run_id ?? null,
+        existing?.created_at ?? now, now, String(saved.trackingNo ?? '').trim().slice(0, 120),
+        saved.flow ? JSON.stringify(saved.flow) : (existing?.flow ? JSON.stringify(existing.flow) : null),
       ],
     )
-    // Take items picked from stock out of stock; on an edit, only the difference. Products deleted since are skipped.
-    const previousLines = await client.query('SELECT product_id AS "productId", quantity FROM order_lines WHERE order_id = $1 AND product_id IS NOT NULL', [orderId])
-    const short = []
-    for (const [productId, delta] of stockDeltas(stockUsage(previousLines.rows), stockUsage(order.lines))) {
-      const updated = await client.query('UPDATE stock_products SET stock = stock - $2, updated_at = $3 WHERE id = $1 AND stock - $2 >= 0 RETURNING id', [productId, delta, now])
-      if (updated.rows.length) continue
-      const product = await client.query('SELECT name, stock FROM stock_products WHERE id = $1', [productId])
-      if (product.rows[0]) short.push({ id: productId, name: product.rows[0].name, stock: numeric(product.rows[0].stock) })
-    }
-    if (short.length) throw new InsufficientStockError(short)
 
     await client.query('DELETE FROM order_lines WHERE order_id = $1', [orderId])
     const rowNumbers = []
-    for (let index = 0; index < order.lines.length; index += 1) {
-      const line = order.lines[index]
+    for (let index = 0; index < saved.lines.length; index += 1) {
+      const line = saved.lines[index]
       const rowNumber = Number(line.row) > 0 ? Number(line.row) : firstRow + index
       rowNumbers.push(rowNumber)
       await client.query(
         `INSERT INTO order_lines (
           id, order_id, line_index, source_tab_id, source_row, item_name, image_name,
           quantity, sale_price, bank_amount, deposit_amount, profit_amount, profit_percent,
-          cost_rmb, cost_thb, images, attributes, product_id, fulfillment
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19)`,
+          cost_rmb, cost_thb, images, attributes, product_id, fulfillment, est_cost
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17::jsonb,$18,$19,$20)`,
         [
           `${orderId}:${index}`, orderId, index, existing?.source_tab_id ?? sheet.source_tab_id ?? null,
           rowNumber, String(line.itemName ?? ''), line.imageName ?? null, Number(line.quantity) || 0,
           Number(line.salePrice) || 0, Number(line.bankAmount) || 0, Number(line.depositAmount) || 0,
           line.profitAmount ?? null, line.profitPercent ?? null, line.costRMB ?? null, line.costTHB ?? null,
           JSON.stringify(Array.isArray(line.images) ? line.images : []), JSON.stringify(Array.isArray(line.attributes) ? line.attributes : []),
-          typeof line.productId === 'string' && PRODUCT_ID.test(line.productId) ? line.productId : null,
-          line.fulfillment === 'ready' ? 'ready' : 'preorder',
+          cleanProductId(line.productId), line.fulfillment === 'ready' ? 'ready' : 'preorder',
+          line.estCost === null || line.estCost === undefined || line.estCost === '' ? null : Number(line.estCost) || 0,
         ],
       )
     }
     await client.query('COMMIT')
-    return { orderId, rowNumbers }
+    return { orderId, rowNumbers, order: { ...saved, id: orderId, sheetRow: firstRow, lines: saved.lines.map((line, index) => ({ ...line, row: rowNumbers[index] })) } }
   } catch (error) {
     await client.query('ROLLBACK').catch(() => {})
     throw error
@@ -272,7 +326,7 @@ export async function createAppSheet({ name, kind, monthKey, year, templateSheet
 
 export async function listLineContacts() {
   if (testAdapter) return testAdapter.listLineContacts()
-  const result = await pool().query('SELECT line_user_id AS "lineUserId", display_name AS "displayName", picture_url AS "pictureUrl", updated_at AS "updatedAt" FROM line_contacts ORDER BY display_name')
+  const result = await pool().query('SELECT line_user_id AS "lineUserId", display_name AS "displayName", picture_url AS "pictureUrl", updated_at AS "updatedAt", address FROM line_contacts ORDER BY display_name')
   return result.rows
 }
 
@@ -477,42 +531,167 @@ export async function getOrCreateVapidKeys(generate) {
   return { publicKey: stored.rows[0].public_key, privateKey: stored.rows[0].private_key }
 }
 
-function asProduct(row) {
+function asLot(row) {
+  return {
+    id: row.id,
+    productId: row.product_id,
+    qtyIn: numeric(row.qty_in),
+    qtyLeft: numeric(row.qty_left),
+    costRMB: row.cost_rmb == null ? null : numeric(row.cost_rmb),
+    rate: row.rate == null ? null : numeric(row.rate),
+    costTHB: numeric(row.cost_thb),
+    chinaShip: numeric(row.china_ship),
+    unitCost: numeric(row.unit_cost),
+    salePrice: row.sale_price == null ? null : numeric(row.sale_price),
+    note: row.note || '',
+    receivedAt: numeric(row.received_at),
+    used: Boolean(row.used),
+  }
+}
+
+function asProduct(row, lots = []) {
   return {
     id: row.id,
     name: row.name,
     image: row.image || '',
-    price: numeric(row.price),
-    costRMB: row.cost_rmb == null ? null : numeric(row.cost_rmb),
-    stock: numeric(row.stock),
     note: row.note || '',
+    isPreorder: Boolean(row.is_preorder),
+    isReady: row.is_ready !== false,
+    preorderPrice: row.preorder_price == null ? null : numeric(row.preorder_price),
+    preorderEstCost: row.preorder_est_cost == null ? null : numeric(row.preorder_est_cost),
+    price: numeric(row.price),
+    stock: lots.reduce((sum, lot) => sum + lot.qtyLeft, 0),
+    lots,
     createdAt: numeric(row.created_at),
     updatedAt: numeric(row.updated_at),
   }
 }
 
-export async function listProducts() {
-  if (testAdapter) return testAdapter.listProducts()
-  const result = await pool().query('SELECT * FROM stock_products ORDER BY updated_at DESC')
-  return result.rows.map(asProduct)
+const LOT_COLUMNS = `l.*, (l.qty_left <> l.qty_in OR EXISTS (SELECT 1 FROM stock_moves m WHERE m.lot_id = l.id)) AS used`
+
+async function readProducts(db, id = null) {
+  const products = await db.query(`SELECT * FROM stock_products ${id ? 'WHERE id = $1' : ''} ORDER BY updated_at DESC`, id ? [id] : [])
+  const lots = await db.query(`SELECT ${LOT_COLUMNS} FROM stock_lots l ${id ? 'WHERE l.product_id = $1' : ''} ORDER BY l.received_at, l.created_at, l.id`, id ? [id] : [])
+  const lotsByProduct = new Map()
+  for (const row of lots.rows) {
+    if (!lotsByProduct.has(row.product_id)) lotsByProduct.set(row.product_id, [])
+    lotsByProduct.get(row.product_id).push(asLot(row))
+  }
+  return products.rows.map((row) => asProduct(row, lotsByProduct.get(row.id) ?? []))
 }
 
-/** Creates the product, or updates it when `product.id` already exists. Returns the stored product. */
+export async function listProducts() {
+  if (testAdapter) return testAdapter.listProducts()
+  return readProducts(pool())
+}
+
+export async function getProduct(id) {
+  if (testAdapter) return testAdapter.getProduct(id)
+  return (await readProducts(pool(), id))[0] ?? null
+}
+
+/** Creates the product, or updates it when `product.id` already exists. Stock is changed only through lots. */
 export async function saveProduct(product) {
   if (testAdapter) return testAdapter.saveProduct(product)
   const now = Date.now()
-  const result = await pool().query(
-    `INSERT INTO stock_products (id,name,image,price,cost_rmb,stock,note,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)
-     ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, image=EXCLUDED.image, price=EXCLUDED.price, cost_rmb=EXCLUDED.cost_rmb,
-       stock=EXCLUDED.stock, note=EXCLUDED.note, updated_at=EXCLUDED.updated_at
-     RETURNING *`,
-    [product.id, product.name, product.image, product.price, product.costRMB, product.stock, product.note, now],
+  await pool().query(
+    `INSERT INTO stock_products (id,name,image,price,cost_rmb,stock,note,created_at,updated_at,is_preorder,is_ready,preorder_price,preorder_est_cost)
+     VALUES ($1,$2,$3,$4,NULL,0,$5,$6,$6,$7,$8,$9,$10)
+     ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, image=EXCLUDED.image, price=EXCLUDED.price, note=EXCLUDED.note,
+       updated_at=EXCLUDED.updated_at, is_preorder=EXCLUDED.is_preorder, is_ready=EXCLUDED.is_ready,
+       preorder_price=EXCLUDED.preorder_price, preorder_est_cost=EXCLUDED.preorder_est_cost`,
+    [product.id, product.name, product.image, product.price, product.note, now, product.isPreorder, product.isReady, product.preorderPrice, product.preorderEstCost],
   )
-  return asProduct(result.rows[0])
+  return getProduct(product.id)
 }
 
 export async function deleteProduct(id) {
   if (testAdapter) return testAdapter.deleteProduct(id)
   const result = await pool().query('DELETE FROM stock_products WHERE id = $1', [id])
   return (result.rowCount ?? 0) > 0
+}
+
+async function insertLot(client, lot, now) {
+  await client.query(
+    `INSERT INTO stock_lots (id,product_id,qty_in,qty_left,cost_rmb,rate,cost_thb,china_ship,unit_cost,sale_price,note,received_at,created_at)
+     VALUES ($1,$2,$3,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+    [lot.id, lot.productId, lot.qtyIn, lot.costRMB, lot.rate, lot.costTHB, lot.chinaShip, lot.unitCost, lot.salePrice, lot.note, lot.receivedAt, now],
+  )
+}
+
+/** Adds a lot of stock. Its sale price, when given, becomes the product's ready-to-ship price. Returns the product, or null if it does not exist. */
+export async function addStockLot(lot) {
+  if (testAdapter) return testAdapter.addStockLot(lot)
+  const client = await pool().connect()
+  try {
+    await client.query('BEGIN')
+    const now = Date.now()
+    const product = await client.query('SELECT id FROM stock_products WHERE id = $1 FOR UPDATE', [lot.productId])
+    if (!product.rows.length) { await client.query('ROLLBACK'); return null }
+    await insertLot(client, lot, now)
+    await client.query(
+      'UPDATE stock_products SET is_ready = TRUE, price = COALESCE($2, price), updated_at = $3 WHERE id = $1',
+      [lot.productId, lot.salePrice, now],
+    )
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+  return getProduct(lot.productId)
+}
+
+/** Deletes a lot nothing has taken from yet. Returns the product, 'in_use', or null when the lot does not exist. */
+export async function deleteStockLot(lotId) {
+  if (testAdapter) return testAdapter.deleteStockLot(lotId)
+  const db = pool()
+  const lot = await db.query(`SELECT ${LOT_COLUMNS} FROM stock_lots l WHERE l.id = $1`, [lotId])
+  if (!lot.rows[0]) return null
+  if (lot.rows[0].used) return 'in_use'
+  await db.query('DELETE FROM stock_lots WHERE id = $1', [lotId])
+  return getProduct(lot.rows[0].product_id)
+}
+
+/** Takes units out of stock without an order (damaged, lost, miscounted), oldest lot first. */
+export async function removeStock(productId, qty, reason) {
+  if (testAdapter) return testAdapter.removeStock(productId, qty, reason)
+  const client = await pool().connect()
+  try {
+    await client.query('BEGIN')
+    const now = Date.now()
+    const lots = await client.query('SELECT id, qty_left, unit_cost FROM stock_lots WHERE product_id = $1 AND qty_left > 0 ORDER BY received_at, created_at, id FOR UPDATE', [productId])
+    const available = lots.rows.map((row) => ({ id: row.id, qtyLeft: numeric(row.qty_left), unitCost: numeric(row.unit_cost) }))
+    const { takes, short } = allocateFifo(available, qty)
+    if (short > 0) {
+      const product = await client.query('SELECT name FROM stock_products WHERE id = $1', [productId])
+      throw new InsufficientStockError([{ id: productId, name: product.rows[0]?.name ?? productId, stock: available.reduce((sum, lot) => sum + lot.qtyLeft, 0) }])
+    }
+    for (const take of takes) {
+      await client.query('UPDATE stock_lots SET qty_left = qty_left - $2 WHERE id = $1', [take.lotId, take.qty])
+      await client.query(
+        'INSERT INTO stock_moves (id, lot_id, product_id, order_id, line_index, qty, unit_cost, reason, at) VALUES ($1,$2,$3,NULL,NULL,$4,$5,$6,$7)',
+        [`move-${randomUUID()}`, take.lotId, productId, take.qty, take.unitCost, reason, now],
+      )
+    }
+    await client.query('UPDATE stock_products SET updated_at = $2 WHERE id = $1', [productId, now])
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+  return getProduct(productId)
+}
+
+/** Remembers a customer's latest delivery address, for their next order. */
+export async function saveContactAddress(lineUserId, address) {
+  if (testAdapter) return testAdapter.saveContactAddress(lineUserId, address)
+  await pool().query(
+    `INSERT INTO line_contacts (line_user_id, display_name, picture_url, updated_at, address) VALUES ($1, '', '', $2, $3::jsonb)
+     ON CONFLICT (line_user_id) DO UPDATE SET address = EXCLUDED.address`,
+    [lineUserId, Date.now(), JSON.stringify(address)],
+  )
 }
