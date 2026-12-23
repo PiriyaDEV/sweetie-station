@@ -8,7 +8,7 @@ type MonthlyChartPoint = {
   profitPartial: boolean
 }
 
-const SALES = '#dd5f86'
+const SALES = '#c94571'
 const PROFIT = '#4a3a2e'
 const PROFIT_PARTIAL = '#b8a79c'
 
@@ -46,7 +46,7 @@ export default function AnalyticsChart({
             <XAxis dataKey="shortLabel" interval={0} tick={{ fill: '#8f7c74', fontSize: 11 }} tickLine={false} axisLine={{ stroke: '#f0d3df' }} />
             <YAxis tickFormatter={(value) => `${compact(Number(value))} THB`} tick={{ fill: '#8f7c74', fontSize: 10 }} tickLine={false} axisLine={false} width={62} />
             <Tooltip
-              cursor={{ fill: 'rgb(221 95 134 / 8%)' }}
+              cursor={{ fill: 'rgb(201 69 113 / 8%)' }}
               labelFormatter={(_, payload) => payload?.[0]?.payload?.label ?? ''}
               formatter={(value, name, item) => {
                 const point = item.payload as MonthlyChartPoint

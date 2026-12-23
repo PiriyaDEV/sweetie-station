@@ -68,7 +68,7 @@ export function mockApi(): Plugin {
     name: 'sweetie-mock-api',
     apply: 'serve',
     configureServer(server) {
-      server.middlewares.use(async (request, response, next) => {
+      const handle = async (request: IncomingMessage, response: ServerResponse, next: (error?: unknown) => void) => {
         const url = new URL(request.url ?? '/', 'http://localhost')
         if (!url.pathname.startsWith('/api/')) return next()
         const signedIn = /sweetie_mock=1/.test(request.headers.cookie ?? '')
@@ -136,6 +136,10 @@ export function mockApi(): Plugin {
           return response.end(avatarSvg(Number(avatar[1])))
         }
         return json(response, 404, { error: 'Not mocked' })
+      }
+      // A page that closes mid-request aborts its body; without this the rejection stops the dev server.
+      server.middlewares.use((request, response, next) => {
+        handle(request, response, next).catch((error) => { if (!request.destroyed) next(error) })
       })
     },
   }
