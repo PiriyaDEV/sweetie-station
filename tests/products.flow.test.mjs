@@ -146,3 +146,21 @@ test.after(() => {
   if (previous.user === undefined) delete process.env.SWEETIE_ADMIN_USERNAME
   if (previous.secret === undefined) delete process.env.SWEETIE_SESSION_SECRET
 })
+
+test('an order keeps the account paid into, the postage the shop paid, a note and a planned ship date', async () => {
+  const item = { itemName: 'Shoes', quantity: 1, salePrice: 3090, images: [], attributes: [], fulfillment: 'preorder', costRMB: 500 }
+  const base = { lineName: 'pound', exchangeRate: 5, lines: [item] }
+  const extras = { postCost: 80, note: ' ส่งพร้อมออเดอร์หน้า ', shipOn: '2027-01-31', payments: [{ amount: 2000, channel: 'kshop' }, { amount: 1090, channel: 'nonsense' }] }
+  const { order } = await (await saveOrder('POST', { ...base, flow: flow(extras) })).json()
+  assert.deepEqual(order.flow.payments.map((payment) => payment.channel), ['kshop', ''])
+  assert.equal(order.flow.note, 'ส่งพร้อมออเดอร์หน้า')
+  assert.equal(order.flow.shipOn, '2027-01-31')
+  assert.equal(order.profitAmount, 3090 - 2500 - 80, 'postage the shop paid comes off the profit')
+  assert.equal(order.depositTotal, 0, 'and is not charged to the customer')
+
+  const plain = await (await saveOrder('POST', { ...base, flow: flow({ shipOn: '2027-02-31' }) })).json()
+  assert.equal(plain.order.flow.postCost, null)
+  assert.equal(plain.order.flow.shipOn, '', 'a day that does not exist is dropped')
+  assert.equal(plain.order.profitAmount, 590)
+  assert.equal((await saveOrder('POST', { ...base, flow: flow({ postCost: -1 }) })).status, 400)
+})

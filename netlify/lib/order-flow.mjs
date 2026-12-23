@@ -4,6 +4,8 @@
 export const FLOW_STEPS = ['ordered', 'purchased', 'arrived', 'shipMethod', 'packed', 'shipped', 'closed']
 export const SHIP_METHODS = ['registered', 'ems', 'grab']
 export const DEFAULT_EMS_FEE = 30
+/** Accounts the shop receives money in. '' means not chosen yet, e.g. a payment added from a slip. */
+export const PAYMENT_CHANNELS = ['bbl', 'scb', 'kbank', 'kshop', 'myshop', 'wallet', 'card', 'cash', 'other']
 
 function money(value, { nullable = false } = {}) {
   if (nullable && (value === null || value === undefined || value === '')) return null
@@ -16,6 +18,13 @@ function text(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
 }
 
+/** A real calendar day as YYYY-MM-DD, or '' for anything else. */
+function day(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : ''
+}
+
 /** Returns a clean flow, or a string describing what is wrong. */
 export function sanitizeFlow(input) {
   if (input === null || input === undefined) return null
@@ -26,7 +35,8 @@ export function sanitizeFlow(input) {
   const shipFee = money(input.shipFee ?? (shipMethod === 'ems' ? DEFAULT_EMS_FEE : 0))
   const chinaShip = money(input.chinaShip, { nullable: true })
   const intlShip = money(input.intlShip, { nullable: true })
-  if ([depositRequired, shipFee, chinaShip, intlShip].some((value) => value === undefined || (value !== null && value < 0))) return 'Amounts must be zero or more.'
+  const postCost = money(input.postCost, { nullable: true })
+  if ([depositRequired, shipFee, chinaShip, intlShip, postCost].some((value) => value === undefined || (value !== null && value < 0))) return 'Amounts must be zero or more.'
   if (!Array.isArray(input.payments ?? []) || (input.payments ?? []).length > 50) return 'Invalid payments.'
   const payments = []
   for (const payment of input.payments ?? []) {
@@ -37,6 +47,7 @@ export function sanitizeFlow(input) {
       amount,
       at: Number.isFinite(Number(payment.at)) ? Number(payment.at) : Date.now(),
       note: text(payment.note, 200),
+      channel: PAYMENT_CHANNELS.includes(payment.channel) ? payment.channel : '',
     })
   }
   const address = input.address && typeof input.address === 'object'
@@ -59,6 +70,9 @@ export function sanitizeFlow(input) {
     giftWrapped: Boolean(input.giftWrapped),
     chinaShip,
     intlShip,
+    postCost,
+    note: text(input.note, 1000),
+    shipOn: day(input.shipOn),
     address: address && (address.name || address.phone || address.text) ? address : null,
     cancelled,
   }
@@ -129,6 +143,8 @@ export function settleOrder(order, flow, lotCosts = new Map()) {
   const shipFee = flow.shipMethod === 'grab' ? 0 : flow.shipFee
   const paid = flow.payments.reduce((sum, payment) => sum + payment.amount, 0)
   const shipCosts = (flow.chinaShip ?? 0) + (flow.intlShip ?? 0)
+  // What the shop itself pays to send the parcel; separate from shipFee, which the customer pays.
+  const postCost = flow.postCost ?? 0
   let totalSales = netSales
   let reportedDiscount = discount
   let reportedLines = lines
@@ -142,7 +158,7 @@ export function settleOrder(order, flow, lotCosts = new Map()) {
     const preorderCost = purchased && !flow.cancelled.restockPreorder
       ? lines.filter((line) => line.fulfillment !== 'ready').reduce((sum, line) => sum + (line.costTHB ?? 0), 0)
       : 0
-    profitAmount = totalSales - preorderCost - (purchased ? shipCosts : 0)
+    profitAmount = totalSales - preorderCost - (purchased ? shipCosts : 0) - postCost
     depositTotal = 0
     paymentStatus = ''
     // Monthly totals add up line profits, so a cancelled order puts its whole result on its first line and drops the discount.
@@ -153,7 +169,7 @@ export function settleOrder(order, flow, lotCosts = new Map()) {
     })
   } else {
     profitAmount = lines.length > 0 && lines.every((line) => line.profitAmount !== null)
-      ? lines.reduce((sum, line) => sum + line.profitAmount, 0) - discount - shipCosts
+      ? lines.reduce((sum, line) => sum + line.profitAmount, 0) - discount - shipCosts - postCost
       : null
   }
   return {

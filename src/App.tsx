@@ -39,8 +39,8 @@ import { ProductsPage } from './ProductsPage'
 import { NotificationSettings } from './PushSettings'
 import { buildOrderSummaryMessage, ChatProvider, type ChatContact } from './chat'
 import { ChatInboxPage, ChatThreadPage, type ChatOrderRef } from './ChatPage'
-import { AddressFields, OrderSteps, ShipMethodPicker } from './OrderSteps'
-import { estimatedProfit, flowOf, newPaymentId, orderMoney } from './orderFlow'
+import { AddressFields, ChannelPicker, formatShipOn, OrderSteps, ShipMethodPicker } from './OrderSteps'
+import { estimatedProfit, flowOf, newPaymentId, orderMoney, receivedByChannel, shippingCosts, stepRank } from './orderFlow'
 import { useLineContacts } from './lineContacts'
 import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge, StatusFilterIcon } from './ui/components'
 import { Dropdown } from './ui/Dropdown'
@@ -65,6 +65,7 @@ import {
   type MonthlyExpense,
   type OrderAddress,
   type OrderFlow,
+  type PaymentChannel,
 } from './sheet'
 
 type DraftLine = {
@@ -110,6 +111,7 @@ type OrderDraft = {
   flow: OrderFlow
   /** Money already received when a new order is created; becomes its first payment. */
   firstPayment: string
+  firstPaymentChannel: PaymentChannel | ''
 }
 
 const LOCAL_ORDERS_KEY = 'sweetie-local-orders-v1'
@@ -590,11 +592,13 @@ function getProfitSummary(orders: SheetOrder[], monthlyExpenses = 0) {
   const lines = orders.flatMap((order) => order.lines)
   const knownProfitLines = lines.filter((line) => line.profitAmount !== null)
   const complete = lines.length > 0 && knownProfitLines.length === lines.length
-  const campaignDiscountsForKnownOrders = orders.reduce((sum, order) => {
+  const orderCostsForKnownOrders = orders.reduce((sum, order) => {
     const allLinesKnown = order.lines.length > 0 && order.lines.every((line) => line.profitAmount !== null)
-    return sum + (allLinesKnown ? order.campaignDiscount ?? 0 : 0)
+    if (!allLinesKnown) return sum
+    // A cancelled order already carries its whole result on its first line.
+    return sum + (order.campaignDiscount ?? 0) + (flowOf(order).cancelled ? 0 : shippingCosts(order))
   }, 0)
-  const knownProfit = knownProfitLines.reduce((sum, line) => sum + (line.profitAmount ?? 0), 0) - campaignDiscountsForKnownOrders
+  const knownProfit = knownProfitLines.reduce((sum, line) => sum + (line.profitAmount ?? 0), 0) - orderCostsForKnownOrders
   return {
     amount: knownProfitLines.length ? knownProfit - (complete ? monthlyExpenses : 0) : null,
     knownLines: knownProfitLines.length,
@@ -830,6 +834,7 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
   const language = i18n.resolvedLanguage ?? 'en'
   const [previewImage, setPreviewImage] = useState<{ src?: string; alt: string } | null>(null)
   const profitTone = order.profitAmount === null ? ' unavailable' : order.profitAmount < 0 ? ' negative' : ''
+  const flow = flowOf(order)
   const openOrder = () => navigate(`/admin/sheets/${sheet.id}/orders/${order.id}`)
   return <>
     <article className={`order-card${compact ? ' compact' : ''}`}>
@@ -851,6 +856,7 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
         <span className="cart-badges order-card-badges">
           <StatusBadge type="payment" status={order.paymentStatus} />
           <StatusBadge type="shipping" status={order.shippingStatus} />
+          {flow.shipOn && !flow.cancelled && stepRank(flow.step) < stepRank('shipped') && <span className="status-badge">{t('extras.sendOn', { date: formatShipOn(flow.shipOn, language) })}</span>}
         </span>
       </button>
       {!compact && order.lines.length > 0 && <ul className="order-item-list" aria-label={t('detail.items')}>
@@ -902,8 +908,9 @@ function emptyDraft(sheet: SheetDefinition, exchangeRate: number): OrderDraft {
   return {
     lineName: '', lineUserId: '', customerName: '', day: getDefaultDay(sheet), exchangeRate: String(exchangeRate),
     isCampaign: false, campaignDiscount: '', paymentStatus: '', shippingStatus: '', trackingNo: '', lines: [emptyDraftLine()],
-    flow: { v: 2, step: 'ordered', depositRequired: 0, payments: [], shipMethod: 'registered', shipFee: 0, giftWrap: false, chinaShip: null, intlShip: null, address: null, cancelled: null },
+    flow: { v: 2, step: 'ordered', depositRequired: 0, payments: [], shipMethod: 'registered', shipFee: 0, giftWrap: false, chinaShip: null, intlShip: null, postCost: null, note: '', shipOn: '', address: null, cancelled: null },
     firstPayment: '',
+    firstPaymentChannel: '',
   }
 }
 
@@ -934,6 +941,7 @@ function draftFromOrder(order: SheetOrder, defaultExchangeRate: number, sheet: S
     trackingNo: order.trackingNo ?? '',
     flow: flowOf(order),
     firstPayment: '',
+    firstPaymentChannel: '',
     lines: order.lines.map((line) => ({
       itemName: line.itemName,
       quantity: String(line.quantity || 1),
@@ -1321,6 +1329,7 @@ function CreateOrderDialog({
             <div className="form-grid two-columns">
               <label><span className="field-label">{t('pay.depositRequired')}</span><NumericInput minValue={0} value={draft.flow.depositRequired ? String(draft.flow.depositRequired) : ''} onValueChange={(value) => updateFlow({ depositRequired: Number(value) || 0 })} placeholder={t('orderForm.noDeposit')} /></label>
               {isCreate && <label><span className="field-label">{t('orderForm.firstPayment')}</span><NumericInput minValue={0} value={draft.firstPayment} onValueChange={(value) => updateField('firstPayment', value)} placeholder="0" /></label>}
+              {isCreate && Number(draft.firstPayment) > 0 && <div className="step-field"><span className="field-label">{t('pay.channel')}</span><ChannelPicker value={draft.firstPaymentChannel} onChange={(value) => updateField('firstPaymentChannel', value)} /></div>}
             </div>
           </section>
           <section className="campaign-form-card">
@@ -1332,6 +1341,11 @@ function CreateOrderDialog({
             <h3 className="form-card-title">{t('address.title')}</h3>
             <AddressFields required={false} value={draft.flow.address ?? { name: '', phone: '', text: '' }} onChange={(address) => updateFlow({ address: address.name || address.phone || address.text ? address : null })} />
             <small className="image-source-hint">{t('orderForm.addressLater')}</small>
+          </section>
+          <section className="campaign-form-card address-fields">
+            <h3 className="form-card-title">{t('extras.title')}</h3>
+            <label><span className="field-label">{t('extras.shipOn')}</span><input type="date" value={draft.flow.shipOn} onChange={(event) => updateFlow({ shipOn: event.target.value })} /></label>
+            <label><span className="field-label">{t('extras.note')}</span><textarea value={draft.flow.note} rows={2} maxLength={1000} placeholder={t('extras.notePlaceholder')} onChange={(event) => updateFlow({ note: event.target.value })} /></label>
           </section>
           <section className="campaign-form-card">
             <div className="campaign-net-total"><span>{t('pay.items')}</span><strong>{formatMoney(grossSales, language)} THB</strong></div>
@@ -2358,12 +2372,13 @@ function App() {
         ['Monthly expenses (THB)', expenseTotal],
         ['Net profit (THB)', profit.complete ? profit.amount : 'Incomplete cost data'],
         [],
-        ['Order date', 'Customer', 'LINE', 'Items', 'Quantity', 'Gross sales (THB)', 'Campaign', 'Discount (THB)', 'Net sales (THB)', 'Paid (THB)', 'Deposit due (THB)', 'Unit cost (CNY)', 'Product cost (THB)', 'Product profit after campaign (THB)', 'FX rate (THB/CNY)', 'Payment status', 'Shipping status'],
+        ['Order date', 'Customer', 'LINE', 'Items', 'Quantity', 'Gross sales (THB)', 'Campaign', 'Discount (THB)', 'Net sales (THB)', 'Paid (THB)', 'Deposit due (THB)', 'Unit cost (CNY)', 'Product cost (THB)', 'Shipping costs paid (THB)', 'Profit after discount and shipping (THB)', 'FX rate (THB/CNY)', 'Payment status', 'Shipping status', 'Paid into', 'Send on', 'Note'],
         ...orders.map((order) => {
           const orderGross = order.grossSales ?? order.lines.reduce((sum, line) => sum + line.salePrice, 0)
           const unitCostRMB = order.lines.reduce((sum, line) => sum + (line.costRMB ?? 0) * line.quantity, 0)
           const costTHB = order.lines.reduce((sum, line) => sum + (line.costTHB ?? 0), 0)
           const orderProfit = getProfitSummary([order])
+          const paidInto = [...receivedByChannel([order])].filter(([channel]) => channel).map(([channel, amount]) => `${t(`pay.channels.${channel}`)} ${amount}`).join('; ')
           return [
             formatOrderDate(order.day, sheet, i18n.resolvedLanguage ?? 'en'),
             order.customerName,
@@ -2378,12 +2393,20 @@ function App() {
             getDepositDue(order, order.totalSales),
             unitCostRMB,
             costTHB,
+            shippingCosts(order),
             orderProfit.amount,
             order.exchangeRate ?? '',
             paymentStatusLabel(order.paymentStatus, t),
             shippingStatusLabel(order.shippingStatus, t),
+            paidInto,
+            flowOf(order).shipOn,
+            flowOf(order).note,
           ]
         }),
+        [],
+        ['Received by account'],
+        ['Account', 'Amount (THB)'],
+        ...[...receivedByChannel(orders)].map(([channel, amount]) => [channel ? t(`pay.channels.${channel}`) : t('pay.channelNone'), amount]),
         [],
         ['Monthly expenses'],
         ['Category', 'Description', 'Amount (THB)'],
@@ -2476,12 +2499,13 @@ function App() {
         ['Campaign discounts (THB)', discountTotal],
         ['Net sales (THB)', salesTotal],
         [],
-        ['Sheet', 'Order date', 'Customer', 'LINE', 'Items', 'Quantity', 'Gross sales (THB)', 'Campaign', 'Discount (THB)', 'Net sales (THB)', 'Paid (THB)', 'Deposit due (THB)', 'Unit cost (CNY)', 'Product cost (THB)', 'Product profit (THB)', 'FX rate (THB/CNY)', 'Payment status', 'Shipping status'],
+        ['Sheet', 'Order date', 'Customer', 'LINE', 'Items', 'Quantity', 'Gross sales (THB)', 'Campaign', 'Discount (THB)', 'Net sales (THB)', 'Paid (THB)', 'Deposit due (THB)', 'Unit cost (CNY)', 'Product cost (THB)', 'Shipping costs paid (THB)', 'Profit after discount and shipping (THB)', 'FX rate (THB/CNY)', 'Payment status', 'Shipping status', 'Paid into', 'Send on', 'Note'],
         ...exportOrders.map(({ sheet, order }) => {
           const grossSales = order.grossSales ?? order.lines.reduce((sum, line) => sum + line.salePrice, 0)
           const unitCostRMB = order.lines.reduce((sum, line) => sum + (line.costRMB ?? 0) * line.quantity, 0)
           const costTHB = order.lines.reduce((sum, line) => sum + (line.costTHB ?? 0), 0)
           const orderProfit = getProfitSummary([order])
+          const paidInto = [...receivedByChannel([order])].filter(([channel]) => channel).map(([channel, amount]) => `${t(`pay.channels.${channel}`)} ${amount}`).join('; ')
           return [
             sheetTitle(sheet, t),
             formatOrderDate(order.day, sheet, i18n.resolvedLanguage ?? 'en'),
@@ -2497,10 +2521,14 @@ function App() {
             getDepositDue(order, order.totalSales),
             unitCostRMB,
             costTHB,
+            shippingCosts(order),
             orderProfit.amount,
             order.exchangeRate ?? '',
             paymentStatusLabel(order.paymentStatus, t),
             shippingStatusLabel(order.shippingStatus, t),
+            paidInto,
+            flowOf(order).shipOn,
+            flowOf(order).note,
           ]
         }),
       ]
@@ -2609,7 +2637,7 @@ function App() {
     const flow: OrderFlow = {
       ...draft.flow,
       shipFee: draft.flow.shipMethod === 'grab' ? 0 : draft.flow.shipFee,
-      payments: firstPayment > 0 ? [...draft.flow.payments, { id: newPaymentId(), amount: firstPayment, at: Date.now(), note: '' }] : draft.flow.payments,
+      payments: firstPayment > 0 ? [...draft.flow.payments, { id: newPaymentId(), amount: firstPayment, at: Date.now(), note: '', channel: draft.firstPaymentChannel }] : draft.flow.payments,
     }
     const order: SheetOrder = {
       id: originalOrder?.id ?? `local-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,

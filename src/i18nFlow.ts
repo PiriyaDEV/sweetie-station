@@ -33,6 +33,9 @@ const en = {
     costFromStock: 'Cost comes from the stock batch', costLater: 'Real cost is entered at the “Order item” step', roughProfit: 'Rough profit',
   },
   pay: {
+    channel: 'Paid into', channelNone: 'Not set',
+    channels: { bbl: 'BBL', scb: 'SCB', kbank: 'KBank', kshop: 'K SHOP', myshop: 'SCB My Shop', wallet: 'Wallet', card: 'Credit card', cash: 'Cash', other: 'Other' },
+    postCost: 'Postage the shop paid',
     title: 'Payments', items: 'Items', discount: 'Discount (THB)', total: 'Total', depositRequired: 'Deposit asked (THB)',
     received: 'Received', refund: 'Refund', outstanding: 'Still to pay', clear: 'Fully paid', add: 'Add payment', save: 'Save payment',
     amount: 'Amount', note: 'Note', notePlaceholder: 'e.g. KBank transfer', remove: 'Remove payment', confirmRemove: 'Remove this payment?',
@@ -43,6 +46,10 @@ const en = {
     registered: 'Registered mail', registeredHint: 'Free',
     ems: 'EMS', emsHint: 'Default ฿30',
     grab: 'Grab', grabHint: 'Paid on delivery',
+  },
+  extras: {
+    title: 'Note & planned shipping', note: 'Note', notePlaceholder: 'e.g. wait and send with the next order', shipOn: 'Send on', postCost: 'Postage the shop pays (THB)',
+    postCostHint: 'Taken off this order’s profit. The customer is not charged.', empty: 'No note yet.', add: 'Add', edit: 'Edit', save: 'Save', sendOn: 'Send {{date}}',
   },
   gift: { label: 'Gift wrap', free: 'free', short: 'gift wrap', done: 'Gift wrapped' },
   address: {
@@ -109,6 +116,9 @@ const th: typeof en = {
     costFromStock: 'ต้นทุนดึงจากล็อตในสต็อก', costLater: 'ต้นทุนจริงใส่ตอนขั้น “สั่งของ”', roughProfit: 'กำไรคร่าวๆ',
   },
   pay: {
+    channel: 'เข้าบัญชี', channelNone: 'ยังไม่ระบุ',
+    channels: { bbl: 'BBL', scb: 'SCB', kbank: 'KBank', kshop: 'K SHOP', myshop: 'SCB My Shop', wallet: 'Wallet', card: 'บัตรเครดิต', cash: 'เงินสด', other: 'อื่นๆ' },
+    postCost: 'ค่าส่งที่ร้านจ่าย',
     title: 'การชำระเงิน', items: 'ค่าสินค้า', discount: 'ส่วนลด (บาท)', total: 'ยอดรวม', depositRequired: 'มัดจำที่ขอ (บาท)',
     received: 'รับเงิน', refund: 'คืนเงิน', outstanding: 'ค้างชำระ', clear: 'ชำระครบแล้ว', add: 'เพิ่มยอดโอน', save: 'บันทึกยอดโอน',
     amount: 'จำนวนเงิน', note: 'หมายเหตุ', notePlaceholder: 'เช่น โอน KBank', remove: 'ลบยอดโอน', confirmRemove: 'ลบยอดโอนนี้?',
@@ -119,6 +129,10 @@ const th: typeof en = {
     registered: 'ลงทะเบียน', registeredHint: 'ฟรี',
     ems: 'EMS', emsHint: 'ปกติ ฿30',
     grab: 'Grab', grabHint: 'จ่ายปลายทาง',
+  },
+  extras: {
+    title: 'โน้ตและวันนัดส่ง', note: 'โน้ต', notePlaceholder: 'เช่น รอส่งพร้อมออเดอร์หน้า', shipOn: 'วันนัดส่ง', postCost: 'ค่าส่งที่ร้านจ่าย (บาท)',
+    postCostHint: 'หักจากกำไรออเดอร์นี้ ไม่ได้เก็บจากลูกค้า', empty: 'ยังไม่มีโน้ต', add: 'เพิ่ม', edit: 'แก้ไข', save: 'บันทึก', sendOn: 'นัดส่ง {{date}}',
   },
   gift: { label: 'ห่อของขวัญ', free: 'ฟรี', short: 'ห่อของขวัญ', done: 'ห่อของขวัญแล้ว' },
   address: {

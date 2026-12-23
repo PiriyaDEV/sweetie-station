@@ -1353,6 +1353,8 @@ html, body, #root { background: var(--white) !important; }
 .money-row > span:first-child { display: grid; color: var(--ink-soft); }
 .money-row small { color: var(--muted); font-size: 12px; }
 .money-row .num { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; }
+/* Account picker under a payment: a small pill that keeps a full-size tap area. */
+.money-row.payment .dd-pill { justify-self: start; margin-top: 6px; }
 .money-row.total { margin-top: 4px; padding-top: 8px; border-top: 1px dashed var(--mist-strong); font-size: 16px; }
 .money-row.total > span { color: var(--ink); font-weight: 800; }
 .money-row.muted { color: var(--muted); font-size: 13px; }

@@ -36,7 +36,9 @@ export type SheetOrderLine = {
 
 export type ShipMethod = 'registered' | 'ems' | 'grab'
 export type FlowStep = 'ordered' | 'purchased' | 'arrived' | 'shipMethod' | 'packed' | 'shipped' | 'closed'
-export type OrderPayment = { id: string; amount: number; at: number; note?: string }
+export type PaymentChannel = 'bbl' | 'scb' | 'kbank' | 'kshop' | 'myshop' | 'wallet' | 'card' | 'cash' | 'other'
+/** channel is the shop account the money came into; '' or missing when not chosen. */
+export type OrderPayment = { id: string; amount: number; at: number; note?: string; channel?: PaymentChannel | '' }
 export type OrderAddress = { name: string; phone: string; text: string }
 
 /** Everything about where an order is in its flow. Refunds are payments with a negative amount. */
@@ -51,6 +53,11 @@ export type OrderFlow = {
   giftWrapped?: boolean
   chinaShip: number | null
   intlShip: number | null
+  /** What the shop pays to send the parcel to the customer; shipFee is what the customer pays. */
+  postCost: number | null
+  note: string
+  /** Day the customer asked for the parcel to be sent, as YYYY-MM-DD, or ''. */
+  shipOn: string
   address: OrderAddress | null
   cancelled?: { at: number; reason: string; refund: number; restockPreorder: boolean } | null
   restockedLotIds?: string[]

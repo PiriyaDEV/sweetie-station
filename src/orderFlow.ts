@@ -1,10 +1,11 @@
-import type { FlowStep, OrderFlow, SheetOrder } from './sheet'
+import type { FlowStep, OrderFlow, PaymentChannel, SheetOrder } from './sheet'
 
 /** Steps shown on an order. paid and balance are worked out from payments; the rest are stored as flow.step. */
 export type StepKey = 'ordered' | 'paid' | 'purchased' | 'arrived' | 'shipMethod' | 'balance' | 'packed' | 'shipped' | 'closed'
 
 export const STORED_STEPS: FlowStep[] = ['ordered', 'purchased', 'arrived', 'shipMethod', 'packed', 'shipped', 'closed']
 export const DEFAULT_EMS_FEE = 30
+export const PAYMENT_CHANNELS: PaymentChannel[] = ['bbl', 'scb', 'kbank', 'kshop', 'myshop', 'wallet', 'card', 'cash', 'other']
 
 export function stepRank(step: FlowStep) {
   return Math.max(0, STORED_STEPS.indexOf(step))
@@ -30,7 +31,7 @@ export function flowOf(order: SheetOrder): OrderFlow {
     return {
       v: 2, step: saved.step, depositRequired: saved.depositRequired ?? 0, payments: saved.payments ?? [],
       shipMethod: saved.shipMethod ?? 'registered', shipFee: saved.shipFee ?? 0, giftWrap: Boolean(saved.giftWrap), giftWrapped: Boolean(saved.giftWrapped),
-      chinaShip: saved.chinaShip ?? null, intlShip: saved.intlShip ?? null, address: saved.address ?? null, cancelled: saved.cancelled ?? null,
+      chinaShip: saved.chinaShip ?? null, intlShip: saved.intlShip ?? null, postCost: saved.postCost ?? null, note: saved.note ?? '', shipOn: saved.shipOn ?? '', address: saved.address ?? null, cancelled: saved.cancelled ?? null,
       restockedLotIds: saved.restockedLotIds, legacyStock: saved.legacyStock,
     }
   }
@@ -46,6 +47,9 @@ export function flowOf(order: SheetOrder): OrderFlow {
     giftWrap: false,
     chinaShip: null,
     intlShip: null,
+    postCost: null,
+    note: '',
+    shipOn: '',
     address: null,
     cancelled: null,
     ...(saved.legacyStock ? { legacyStock: true } : {}),
@@ -63,6 +67,23 @@ export function orderMoney(order: SheetOrder, flow = flowOf(order)): OrderMoney 
   return { gross, discount, net, shipFee, due: net + shipFee, paid, outstanding: Math.max(0, net + shipFee - paid) }
 }
 
+/** Shipping the shop pays for on an order: inside China, to Thailand, and to the customer. */
+export function shippingCosts(order: SheetOrder, flow = flowOf(order)) {
+  return (flow.chinaShip ?? 0) + (flow.intlShip ?? 0) + (flow.postCost ?? 0)
+}
+
+/** Money received (less refunds) per account over some orders; '' holds payments with no account chosen. */
+export function receivedByChannel(orders: SheetOrder[]) {
+  const totals = new Map<PaymentChannel | '', number>()
+  for (const order of orders) {
+    for (const payment of flowOf(order).payments) {
+      const channel = payment.channel ?? ''
+      totals.set(channel, (totals.get(channel) ?? 0) + payment.amount)
+    }
+  }
+  return totals
+}
+
 /** Rough profit of an order whose preorder items have no real cost yet, from the products' rough costs. */
 export function estimatedProfit(order: SheetOrder) {
   if (order.profitAmount !== null) return null
@@ -72,7 +93,7 @@ export function estimatedProfit(order: SheetOrder) {
     else if (line.estCost !== null && line.estCost !== undefined) total += line.salePrice - line.estCost
     else return null
   }
-  return total - (order.campaignDiscount ?? 0)
+  return total - (order.campaignDiscount ?? 0) - shippingCosts(order)
 }
 
 export function stepsFor(order: SheetOrder, flow = flowOf(order)): StepKey[] {

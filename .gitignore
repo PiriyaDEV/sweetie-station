@@ -33,3 +33,6 @@ dist-ssr
 __pycache__/
 *.py[cod]
 /backups/local-reset/
+
+# Real income/expense workbook with customer data; never commit it.
+/docs/รายรับ-รายจ่าย*

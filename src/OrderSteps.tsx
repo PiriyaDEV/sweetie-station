@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, Ban, Check, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, PackageCheck, Pencil, Plane, Receipt, RotateCcw, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
+import { AlertTriangle, Ban, Check, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, NotebookPen, PackageCheck, Pencil, Plane, Receipt, RotateCcw, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import type { OrderAddress, OrderFlow, SheetOrder, ShipMethod } from './sheet'
+import type { OrderAddress, OrderFlow, PaymentChannel, SheetOrder, ShipMethod } from './sheet'
+import { Dropdown } from './ui/Dropdown'
 import { confirmDelete } from './ui/confirm'
-import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, hasPreorder, newPaymentId, orderMoney, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
+import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, hasPreorder, newPaymentId, orderMoney, PAYMENT_CHANNELS, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
 
 function formatBaht(value: number, language: string) {
   return new Intl.NumberFormat(language === 'th' ? 'th-TH' : 'en-US', { maximumFractionDigits: 2 }).format(value)
@@ -27,6 +28,21 @@ const STEP_ICONS: Record<StepKey, ReactNode> = {
 }
 
 const SHIP_METHODS: ShipMethod[] = ['registered', 'ems', 'grab']
+
+/** Picks the shop account a payment came into. */
+export function ChannelPicker({ value, onChange, variant = 'field', disabled }: { value: PaymentChannel | ''; onChange: (value: PaymentChannel | '') => void; variant?: 'field' | 'pill'; disabled?: boolean }) {
+  const { t } = useTranslation()
+  return (
+    <Dropdown className={variant === 'field' ? 'field-trigger' : ''} variant={variant} value={value} disabled={disabled} aria-label={t('pay.channel')} onChange={(event) => onChange(event.target.value as PaymentChannel | '')}>
+      <option value="">{t('pay.channelNone')}</option>
+      {PAYMENT_CHANNELS.map((channel) => <option key={channel} value={channel}>{t(`pay.channels.${channel}`)}</option>)}
+    </Dropdown>
+  )
+}
+
+export function formatShipOn(value: string, language: string) {
+  return new Date(`${value}T00:00:00`).toLocaleDateString(language === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short' })
+}
 
 /** Edits the delivery address of an order; also used from the chat. */
 export function AddressFields({ value, onChange, required = true }: { value: OrderAddress; onChange: (value: OrderAddress) => void; required?: boolean }) {
@@ -72,9 +88,14 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   const steps = stepsFor(order, flow)
   const current = currentStep(order, flow)
   const preorder = hasPreorder(order)
-  const [open, setOpen] = useState<StepKey | 'address' | 'cancel' | null>(null)
+  const [open, setOpen] = useState<StepKey | 'address' | 'extras' | 'cancel' | null>(null)
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
+  const [channel, setChannel] = useState<PaymentChannel | ''>('')
+  const [refundChannel, setRefundChannel] = useState<PaymentChannel | ''>(() => flow.payments.findLast((payment) => payment.amount > 0)?.channel ?? '')
+  const [orderNote, setOrderNote] = useState(flow.note)
+  const [shipOn, setShipOn] = useState(flow.shipOn)
+  const [postCost, setPostCost] = useState(() => flow.postCost == null ? '' : String(flow.postCost))
   const [costs, setCosts] = useState<string[]>(() => order.lines.map((line) => line.costRMB == null ? '' : String(line.costRMB)))
   const [rate, setRate] = useState(() => String(order.exchangeRate ?? exchangeRate))
   const [chinaShip, setChinaShip] = useState(() => flow.chinaShip == null ? '' : String(flow.chinaShip))
@@ -109,8 +130,17 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
     if (key === 'paid') setAmount(String(flow.depositRequired > 0 ? Math.min(flow.depositRequired, money.outstanding) : money.outstanding))
     if (key === 'balance') setAmount(String(money.outstanding))
     setNote('')
+    setChannel('')
+    setPostCost(flow.postCost == null ? '' : String(flow.postCost))
   }
-  const addPayment = (value: number) => save({ payments: [...flow.payments, { id: newPaymentId(), amount: value, at: Date.now(), note: note.trim() }] })
+  const openExtras = () => {
+    setOrderNote(flow.note)
+    setShipOn(flow.shipOn)
+    setPostCost(flow.postCost == null ? '' : String(flow.postCost))
+    setOpen('extras')
+  }
+  const postCostValue = postCost.trim() === '' ? null : Number(postCost) || 0
+  const addPayment = (value: number) => save({ payments: [...flow.payments, { id: newPaymentId(), amount: value, at: Date.now(), note: note.trim(), channel }] })
   const removePayment = async (id: string) => {
     if (!await confirmDelete(t('pay.confirmRemove'), t('confirmUi.remove'))) return
     void save({ payments: flow.payments.filter((payment) => payment.id !== id) })
@@ -157,6 +187,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
         return <div className="progress-form">
           {key === 'balance' && <p>{t('steps.balanceIntro', { amount: formatBaht(money.outstanding, language) })}</p>}
           <MoneyField label={t('pay.amount')} value={amount} onChange={setAmount} required autoFocus hint={t('pay.dueHint', { due: formatBaht(money.due, language), paid: formatBaht(money.paid, language) })} />
+          <div className="step-field"><span className="field-label">{t('pay.channel')}</span><ChannelPicker value={channel} onChange={setChannel} /></div>
           <label className="step-field"><span className="field-label">{t('pay.note')}</span><input value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} placeholder={t('pay.notePlaceholder')} /></label>
           {actions(t('pay.save'), () => void addPayment(Number(amount)), !(Number(amount) > 0))}
         </div>
@@ -199,7 +230,8 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
           {flow.shipMethod === 'grab'
             ? <p>{t('steps.grabIntro')}</p>
             : <label className="step-field"><span className="field-label">{t('steps.tracking')} <span className="required-star">*</span></span><input value={tracking} maxLength={120} autoFocus onChange={(event) => setTracking(event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>}
-          {actions(t('steps.confirm.shipped'), () => void save({ step: 'shipped' }, { trackingNo: tracking.trim() }), flow.shipMethod !== 'grab' && !tracking.trim())}
+          {flow.shipMethod !== 'grab' && <MoneyField label={t('extras.postCost')} value={postCost} onChange={setPostCost} hint={t('extras.postCostHint')} />}
+          {actions(t('steps.confirm.shipped'), () => void save({ step: 'shipped', postCost: flow.shipMethod === 'grab' ? flow.postCost : postCostValue }, { trackingNo: tracking.trim() }), flow.shipMethod !== 'grab' && !tracking.trim())}
         </div>
       case 'closed':
         return <div className="progress-form">
@@ -216,6 +248,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
       <section className="order-progress cancelled" aria-label={t('progress.title')}>
         <div className="order-progress-head"><Ban size={16} aria-hidden="true" /><strong>{t('cancel.done')}</strong></div>
         <p className="progress-note">{flow.cancelled.reason || t('cancel.noReason')} · {t('cancel.refunded', { amount: formatBaht(flow.cancelled.refund, language) })}{flow.restockedLotIds?.length ? ` · ${t('cancel.restocked')}` : ''}</p>
+        {flow.note && <p className="address-text">{flow.note}</p>}
       </section>
     )
   }
@@ -256,11 +289,12 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
         {flow.depositRequired > 0 && <div className="money-row muted"><span>{t('pay.depositRequired')}</span><span className="num">฿{formatBaht(flow.depositRequired, language)}</span></div>}
         {flow.payments.map((payment) => (
           <div className="money-row payment" key={payment.id}>
-            <span>{payment.amount < 0 ? t('pay.refund') : t('pay.received')}{payment.at > 0 && <small>{new Date(payment.at).toLocaleDateString(language === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short' })}{payment.note ? ` · ${payment.note}` : ''}</small>}</span>
+            <span>{payment.amount < 0 ? t('pay.refund') : t('pay.received')}{payment.at > 0 && <small>{new Date(payment.at).toLocaleDateString(language === 'th' ? 'th-TH' : 'en-GB', { day: 'numeric', month: 'short' })}{payment.note ? ` · ${payment.note}` : ''}</small>}<ChannelPicker variant="pill" value={payment.channel ?? ''} disabled={saving} onChange={(value) => void save({ payments: flow.payments.map((item) => item.id === payment.id ? { ...item, channel: value } : item) })} /></span>
             <span className="num">{payment.amount < 0 ? '−' : ''}฿{formatBaht(Math.abs(payment.amount), language)}{stepRank(flow.step) < stepRank('closed') && <button type="button" className="icon-button payment-remove" onClick={() => removePayment(payment.id)} aria-label={t('pay.remove')} disabled={saving}><X size={14} /></button>}</span>
           </div>
         ))}
         <div className={`money-row due${money.outstanding > 0 ? '' : ' clear'}`}><span>{money.outstanding > 0 ? t('pay.outstanding') : t('pay.clear')}</span><span className="num">฿{formatBaht(money.outstanding, language)}</span></div>
+        {(flow.postCost ?? 0) > 0 && <div className="money-row muted"><span>{t('pay.postCost')}</span><span className="num">−฿{formatBaht(flow.postCost ?? 0, language)}</span></div>}
         {est !== null && <p className="money-estimate">{t('pay.estimate', { amount: formatBaht(est, language) })}</p>}
         {money.outstanding > 0 && current !== 'paid' && current !== 'balance' && open !== 'paid' && <button type="button" className="btn btn-outline btn-sm" onClick={() => openStep('paid')} disabled={saving}><Wallet size={15} />{t('pay.add')}</button>}
         {open === 'paid' && current !== 'paid' && body('paid')}
@@ -284,12 +318,34 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
             : <p className="stock-hint">{t('address.missing')}</p>}
       </section>
 
+      <section className="order-address" aria-label={t('extras.title')}>
+        <div className="order-address-head"><NotebookPen size={16} aria-hidden="true" /><strong>{t('extras.title')}</strong>
+          {open !== 'extras' && <button type="button" className="btn btn-ghost btn-sm" onClick={openExtras}><Pencil size={14} />{t(flow.note || flow.shipOn ? 'extras.edit' : 'extras.add')}</button>}
+        </div>
+        {open === 'extras'
+          ? <div className="progress-form">
+            <label className="step-field"><span className="field-label">{t('extras.note')}</span><textarea value={orderNote} rows={3} maxLength={1000} autoFocus onChange={(event) => setOrderNote(event.target.value)} placeholder={t('extras.notePlaceholder')} /></label>
+            <label className="step-field"><span className="field-label">{t('extras.shipOn')}</span><input type="date" value={shipOn} onChange={(event) => setShipOn(event.target.value)} /></label>
+            <MoneyField label={t('extras.postCost')} value={postCost} onChange={setPostCost} hint={t('extras.postCostHint')} />
+            <div className="progress-actions">
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setOpen(null)} disabled={saving}>{t('createOrder.cancel')}</button>
+              <button type="button" className="btn btn-primary btn-sm" disabled={saving} onClick={() => void save({ note: orderNote.trim(), shipOn, postCost: postCostValue })}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Check size={15} />}{t('extras.save')}</button>
+            </div>
+          </div>
+          : <>
+            {flow.shipOn && <p className="address-text"><strong>{t('extras.sendOn', { date: formatShipOn(flow.shipOn, language) })}</strong></p>}
+            {flow.note && <p className="address-text">{flow.note}</p>}
+            {!flow.note && !flow.shipOn && <p className="stock-hint">{t('extras.empty')}</p>}
+          </>}
+      </section>
+
       {stepRank(flow.step) < stepRank('shipped') && <section className="order-cancel">
         {open === 'cancel'
           ? <div className="progress-form">
             <h3>{t('cancel.title')}</h3>
             <label className="step-field"><span className="field-label">{t('cancel.reason')}</span><input value={cancelReason} maxLength={300} onChange={(event) => setCancelReason(event.target.value)} placeholder={t('cancel.reasonPlaceholder')} /></label>
             <MoneyField label={t('cancel.refund')} value={refund} onChange={setRefund} hint={t('cancel.refundHint', { paid: formatBaht(money.paid, language) })} />
+            {Number(refund) > 0 && <div className="step-field"><span className="field-label">{t('pay.channel')}</span><ChannelPicker value={refundChannel} onChange={setRefundChannel} /></div>}
             {order.lines.some((line) => line.fulfillment === 'ready' && line.productId) && <p className="stock-hint">{t('cancel.readyBack')}</p>}
             {stepRank(flow.step) >= stepRank('purchased') && order.lines.some((line) => line.fulfillment !== 'ready' && line.productId) && <label className="check-row"><input type="checkbox" checked={restockPreorder} onChange={(event) => setRestockPreorder(event.target.checked)} />{t('cancel.restockPreorder')}</label>}
             <p className="step-warning"><AlertTriangle size={14} aria-hidden="true" />{t('cancel.final')}</p>
@@ -298,7 +354,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
               <button type="button" className="btn btn-error btn-sm" disabled={saving || Number(refund) > Math.max(0, money.paid)} onClick={() => {
                 const refundAmount = Math.max(0, Number(refund) || 0)
                 void save({
-                  payments: refundAmount > 0 ? [...flow.payments, { id: newPaymentId(), amount: -refundAmount, at: Date.now(), note: t('cancel.refundNote') }] : flow.payments,
+                  payments: refundAmount > 0 ? [...flow.payments, { id: newPaymentId(), amount: -refundAmount, at: Date.now(), note: t('cancel.refundNote'), channel: refundChannel }] : flow.payments,
                   cancelled: { at: Date.now(), reason: cancelReason.trim(), refund: refundAmount, restockPreorder },
                 })
               }}>{saving ? <LoaderCircle size={15} className="animate-spin" /> : <Ban size={15} />}{t('cancel.confirm')}</button>
