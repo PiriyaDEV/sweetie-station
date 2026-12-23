@@ -9,7 +9,7 @@ const resources = {
       screen: { splash: 'Loading splash screen', home: 'Sheets home', sheetOrders: 'Orders in sheet', detail: 'Order details', analytics: 'Analytics', image: 'Image', settings: 'Settings', admin: 'Admin sign in' },
       splash: { tagline: 'Pre-order your favorites\nfrom around the world', continue: 'Skip loading and open home', loading: 'Preparing your workspace…', logoAlt: 'Sweetie Station logo' },
       sheets: {
-        kicker: 'Sweetie preorder shop', title: 'Sheets', sheetCountShort: '{{count}} sheets', unpaidCount: '{{count}} unpaid', current: 'Current month', chips: { all: 'All', sales: 'Sales', haul: 'Haul', unpaid: 'Unpaid' }, chooseMonth: 'Choose a month', sheetCount: '{{count}} sheets · tap one to view its orders',
+        kicker: 'Sweetie preorder shop', title: 'Sheets', sheetCountShort: '{{count}} sheets', unpaidCount: '{{count}} owing', current: 'Current month', chips: { all: 'All', sales: 'Sales', haul: 'Haul', unpaid: 'Unpaid' }, chooseMonth: 'Choose a month', sheetCount: '{{count}} sheets · tap one to view its orders',
         allSheets: 'All sheets', showControls: 'Show search and filters', hideControls: 'Hide search and filters', orderCount: '{{count}} orders', partialOrderCount: '{{count}}+ orders loaded', loadingMore: 'loading more', loadMoreFailed: 'load incomplete — open to retry', profit: 'Profit', partialProfit: 'Partial profit', monthSummary: '{{orders}} orders · {{total}} THB', search: 'Search sheets', noMatch: 'No sheets match this search.', empty: 'No orders yet. This month’s sheet is created with its first order.',
         kind: { sales: 'SALES', haul: 'HAUL' },
         jan: 'January', feb: 'February', mar: 'March', apr: 'April', may: 'May', june: 'June', haulJul: 'Guangzhou · 4–18 Jul', july: 'July', aug: 'August', sep: 'September',
@@ -82,7 +82,7 @@ const resources = {
       stock: { title: 'Stock', products: 'Products', units: 'Units in stock', outOfStock: 'Sold out', search: 'Search products', filter: 'Filter stock', filters: { all: 'All', in: 'In stock', out: 'Sold out' }, empty: 'No products yet. Tap + to add your first product.', noMatch: 'No products match this search.', loadError: 'Could not load products.', inStock: '{{count}} in stock', soldOut: 'Sold out', add: 'Add product', edit: 'Edit product', close: 'Close', photo: 'Product photo', name: 'Product name', price: 'Price per piece (THB)', quantity: 'In stock', cost: 'Cost per piece (CNY)', note: 'Note', save: 'Save product', delete: 'Delete', confirmDelete: 'Delete “{{name}}” from stock?', saveError: 'Could not save this product.', deleteError: 'Could not delete this product.', discardUnsaved: 'Discard your unsaved product changes?' },
       nav: {
         logout: 'Log out', label: 'Main navigation', home: 'Home', orders: 'Orders', stock: 'Stock', chat: 'Chat', analytics: 'Analytics', image: 'Image', settings: 'Settings', backToSheets: 'Back to all sheets',
-        allSheets: 'All sheets', backToOrders: 'Back to orders', manage: 'Manage', backToManage: 'Back to Manage',
+        allSheets: 'All sheets', backToOrders: 'Back to orders', backToChat: 'Back to chat', manage: 'Manage', backToManage: 'Back to Manage',
       },
     },
   },
@@ -165,7 +165,7 @@ const resources = {
       stock: { title: 'สต็อกสินค้า', products: 'สินค้า', units: 'จำนวนในสต็อก', outOfStock: 'หมดสต็อก', search: 'ค้นหาสินค้า', filter: 'กรองสต็อก', filters: { all: 'ทั้งหมด', in: 'มีของ', out: 'หมด' }, empty: 'ยังไม่มีสินค้า กด + เพื่อเพิ่มสินค้าชิ้นแรก', noMatch: 'ไม่พบสินค้าที่ตรงกับคำค้นหา', loadError: 'โหลดสินค้าไม่สำเร็จ', inStock: 'เหลือ {{count}}', soldOut: 'หมด', add: 'เพิ่มสินค้า', edit: 'แก้ไขสินค้า', close: 'ปิด', photo: 'รูปสินค้า', name: 'ชื่อสินค้า', price: 'ราคาขายต่อชิ้น (บาท)', quantity: 'จำนวนในสต็อก', cost: 'ต้นทุนต่อชิ้น (หยวน)', note: 'หมายเหตุ', save: 'บันทึกสินค้า', delete: 'ลบ', confirmDelete: 'ลบ “{{name}}” ออกจากสต็อก?', saveError: 'บันทึกสินค้าไม่สำเร็จ', deleteError: 'ลบสินค้าไม่สำเร็จ', discardUnsaved: 'มีข้อมูลสินค้าที่ยังไม่บันทึก ต้องการละทิ้งหรือไม่?' },
       nav: {
         logout: 'ออกจากระบบ', label: 'เมนูหลัก', home: 'หน้าหลัก', orders: 'ออเดอร์', stock: 'สต็อก', chat: 'แชท', analytics: 'วิเคราะห์', image: 'รูปภาพ', settings: 'ตั้งค่า', backToSheets: 'กลับไปชีตทั้งหมด',
-        allSheets: 'ชีตทั้งหมด', backToOrders: 'กลับไปยังคำสั่งซื้อ', manage: 'จัดการ', backToManage: 'กลับไปหน้าจัดการ',
+        allSheets: 'ชีตทั้งหมด', backToOrders: 'กลับไปยังคำสั่งซื้อ', backToChat: 'กลับไปที่แชท', manage: 'จัดการ', backToManage: 'กลับไปหน้าจัดการ',
       },
     },
   },

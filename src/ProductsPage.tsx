@@ -208,15 +208,24 @@ function LotDialog({ products, productId, onClose, onSave, onNewProduct }: {
   const product = products.find((item) => item.id === selected)
   const [qty, setQty] = useState('')
   const [costRMB, setCostRMB] = useState('')
-  const [rate, setRate] = useState(() => String(savedRate()))
+  const [initialRate] = useState(() => String(savedRate()))
+  const [rate, setRate] = useState(initialRate)
   const [costTHB, setCostTHB] = useState('')
   const [thbEdited, setThbEdited] = useState(false)
   const [chinaShip, setChinaShip] = useState('')
   const [salePrice, setSalePrice] = useState(() => product?.price ? String(product.price) : '')
-  const [day, setDay] = useState(todayInput)
+  const [initialDay] = useState(todayInput)
+  const [day, setDay] = useState(initialDay)
   const [note, setNote] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+
+  const isDirty = Boolean(qty || costRMB || costTHB || chinaShip || note.trim())
+    || rate !== initialRate || day !== initialDay || salePrice !== (product?.price ? String(product.price) : '')
+  const requestClose = async () => {
+    if (saving || (isDirty && !await confirmDiscard(t('stock.discardUnsaved')))) return
+    onClose()
+  }
 
   const autoTHB = costRMB && Number(rate) > 0 ? Math.round(Number(costRMB) * Number(rate) * 100) / 100 : null
   const thb = thbEdited ? toNumber(costTHB) : autoTHB
@@ -244,7 +253,7 @@ function LotDialog({ products, productId, onClose, onSave, onNewProduct }: {
   }
 
   return (
-    <Sheet title={t('lot.add')} kicker={product?.name ?? t('stock.title')} onClose={() => { if (!saving) onClose() }} labelId="lot-dialog-heading">
+    <Sheet title={t('lot.add')} kicker={product?.name ?? t('stock.title')} onClose={() => void requestClose()} labelId="lot-dialog-heading">
       <form className="order-form stock-form" onSubmit={submit}>
         {!productId && <label><span className="field-label">{t('lot.product')} <span className="required-star">*</span></span>
           <select value={selected} onChange={(event) => { if (event.target.value === '__new') onNewProduct(); else { setSelected(event.target.value); const picked = products.find((item) => item.id === event.target.value); setSalePrice(picked?.price ? String(picked.price) : '') } }} required>
@@ -284,6 +293,10 @@ function RemoveStockDialog({ product, onClose, onSave }: { product: StockProduct
   const [other, setOther] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const requestClose = async () => {
+    if (saving || ((qty !== '1' || other.trim() || reason !== REMOVE_REASONS[0]) && !await confirmDiscard(t('stock.discardUnsaved')))) return
+    onClose()
+  }
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     const units = Math.round(Number(qty) || 0)
@@ -300,7 +313,7 @@ function RemoveStockDialog({ product, onClose, onSave }: { product: StockProduct
     }
   }
   return (
-    <Sheet title={t('lot.remove')} kicker={product.name} onClose={() => { if (!saving) onClose() }} labelId="remove-stock-heading">
+    <Sheet title={t('lot.remove')} kicker={product.name} onClose={() => void requestClose()} labelId="remove-stock-heading">
       <form className="order-form stock-form" onSubmit={submit}>
         <label><span className="field-label">{t('lot.qty')} <span className="required-star">*</span></span><input inputMode="numeric" value={qty} onChange={(event) => setQty(event.target.value.replace(/\D/g, ''))} required /></label>
         <fieldset className="pill-row reason-row">

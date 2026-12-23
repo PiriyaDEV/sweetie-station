@@ -1,3 +1,4 @@
+import { orderMoney } from './orderFlow'
 import type { SheetOrder } from './sheet'
 import { useNavigate } from 'react-router'
 import { resyncPushSubscription, setAppBadge } from './push'
@@ -234,14 +235,15 @@ export function formatBaht(value: number) {
 /** Thai order summary sent to the customer over LINE. */
 export function buildOrderSummaryMessage(order: SheetOrder) {
   const lines = order.lines.map((line) => `• ${line.itemName || 'สินค้า'} × ${line.quantity} — ${formatBaht(line.salePrice)} บาท`)
-  const discount = order.campaignDiscount ?? 0
+  const { discount, shipFee, due, paid, outstanding } = orderMoney(order)
   return [
     'สรุปออเดอร์ค่ะ 🧾',
     ...lines,
     ...(discount > 0 ? [`ส่วนลด −${formatBaht(discount)} บาท`] : []),
-    `ยอดรวม ${formatBaht(order.totalSales)} บาท`,
-    `ชำระแล้ว ${formatBaht(order.bankTotal)} บาท`,
-    `ยอดคงเหลือ ${formatBaht(order.depositTotal)} บาท`,
+    ...(shipFee > 0 ? [`ค่าส่ง ${formatBaht(shipFee)} บาท`] : []),
+    `ยอดรวม ${formatBaht(due)} บาท`,
+    `ชำระแล้ว ${formatBaht(paid)} บาท`,
+    `ยอดคงเหลือ ${formatBaht(outstanding)} บาท`,
     'ขอบคุณที่สั่งซื้อนะคะ 💕',
   ].join('\n')
 }

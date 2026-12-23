@@ -28,7 +28,7 @@ const en = {
   orderForm: {
     moneyShipping: 'Money & shipping', moneyHint: 'Discount, deposit, delivery and address',
     noDeposit: 'No deposit', firstPayment: 'Received now (THB)', addressLater: 'You can add the address later, or set it from a chat message. It is needed before ordering the item.',
-    findItem: 'Search stock or type a new item', newItem: 'New item (not in stock)', newItemNamed: 'Add “{{name}}” as a new item', changeItem: 'Change', pickFromStock: 'Pick from stock',
+    findItem: 'Search stock or type a new item', newItem: 'New item (not in stock)', newItemNamed: 'Add “{{name}}” as a new item', changeItem: 'Change', itemRequired: 'Choose an item before you go on.', itemRequiredOrRemove: 'Choose an item, or remove this line.', pickFromStock: 'Pick from stock',
     fromStockReady: 'Ready to ship: taken from stock, oldest batch first.', fromStockPreorder: 'Pre-order: the real cost is entered when you order it.',
     costFromStock: 'Cost comes from the stock batch', costLater: 'Real cost is entered at the “Order item” step', roughProfit: 'Rough profit',
   },
@@ -111,7 +111,7 @@ const th: typeof en = {
   orderForm: {
     moneyShipping: 'เงินและการจัดส่ง', moneyHint: 'ส่วนลด มัดจำ วิธีส่ง และที่อยู่',
     noDeposit: 'ไม่มีมัดจำ', firstPayment: 'รับเงินแล้ว (บาท)', addressLater: 'ใส่ที่อยู่ทีหลังได้ หรือกดค้างที่ข้อความลูกค้าในแชท ต้องมีที่อยู่ก่อนสั่งของ',
-    findItem: 'ค้นหาในสต็อก หรือพิมพ์ชื่อสินค้าใหม่', newItem: 'สินค้าใหม่ (ไม่อยู่ในสต็อก)', newItemNamed: 'เพิ่ม “{{name}}” เป็นสินค้าใหม่', changeItem: 'เปลี่ยน', pickFromStock: 'เลือกจากสต็อก',
+    findItem: 'ค้นหาในสต็อก หรือพิมพ์ชื่อสินค้าใหม่', newItem: 'สินค้าใหม่ (ไม่อยู่ในสต็อก)', newItemNamed: 'เพิ่ม “{{name}}” เป็นสินค้าใหม่', changeItem: 'เปลี่ยน', itemRequired: 'เลือกสินค้าก่อนไปต่อ', itemRequiredOrRemove: 'เลือกสินค้า หรือลบรายการนี้ออก', pickFromStock: 'เลือกจากสต็อก',
     fromStockReady: 'พร้อมส่ง: ตัดจากสต็อก ล็อตเก่าสุดก่อน', fromStockPreorder: 'Pre-order: ใส่ต้นทุนจริงตอนสั่งของ',
     costFromStock: 'ต้นทุนดึงจากล็อตในสต็อก', costLater: 'ต้นทุนจริงใส่ตอนขั้น “สั่งของ”', roughProfit: 'กำไรคร่าวๆ',
   },

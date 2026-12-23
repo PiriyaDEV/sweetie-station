@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type ReactNode } from 'react'
 import {
   CalendarDays,
   Clock3,
@@ -498,18 +498,18 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
   )
 }
 
-function SplashScreen({ showLoading = true }: { showLoading?: boolean }) {
+function SplashScreen() {
   const { t } = useTranslation()
 
   return (
-    <section className="app-screen splash-screen" aria-label={t('screen.splash')} aria-busy={showLoading}>
+    <section className="app-screen splash-screen" aria-label={t('screen.splash')} aria-busy="true">
       <Sparkle className="sparkle-a" size={34} />
       <Sparkle className="sparkle-b" size={22} />
       <div className="splash-content">
         <img className="sweetie-mark-image" src={sweetieLogo} alt={t('splash.logoAlt')} />
         <p className="splash-tagline display">{t('splash.tagline')}</p>
       </div>
-      {showLoading && <div className="splash-loading" role="status"><span className="splash-dots" aria-hidden="true"><span /><span /><span /></span><span>{t('splash.loading')}</span></div>}
+      <div className="splash-loading" role="status"><span className="splash-dots" aria-hidden="true"><span /><span /><span /></span><span>{t('splash.loading')}</span></div>
     </section>
   )
 }
@@ -782,7 +782,7 @@ function HomePage({
             {visibleSheets.map(({ sheet, orders, error, profit }) => {
               const sheetState = dataBySheet[sheet.id]
               const images = getPreviewImages(orders, 3)
-              const unpaid = orders.filter((order) => order.paymentStatus === 'ยังไม่ได้ชำระ').length
+              const unpaid = orders.filter((order) => order.paymentStatus === 'ยังไม่ได้ชำระ' || order.paymentStatus === 'มัดจำ').length
               const sheetLoadError = error || sheetState?.error || sheetState?.loadMoreError
               const isSheetIncomplete = Boolean(!sheetLoadError && sheetState?.hasMore)
               const profitUnavailable = Boolean(sheetLoadError || isSheetIncomplete)
@@ -835,7 +835,7 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
   const [previewImage, setPreviewImage] = useState<{ src?: string; alt: string } | null>(null)
   const profitTone = order.profitAmount === null ? ' unavailable' : order.profitAmount < 0 ? ' negative' : ''
   const flow = flowOf(order)
-  const openOrder = () => navigate(`/admin/sheets/${sheet.id}/orders/${order.id}`)
+  const openOrder = () => navigate(`/admin/sheets/${sheet.id}/orders/${order.id}`, { state: { from: 'orders' } })
   return <>
     <article className={`order-card${compact ? ' compact' : ''}`}>
       <button
@@ -902,6 +902,11 @@ function emptyDraftLine(): DraftLine {
     itemName: '', quantity: '1', salePrice: '', bankAmount: '', depositAmount: '', image: '', images: [],
     imageName: '', imageIsNew: false, attributes: [], costRMB: '', fulfillment: 'preorder',
   }
+}
+
+/** True while no item was picked or typed on a line yet. */
+function isEmptyDraftLine(line: DraftLine) {
+  return !line.productId && !line.manual && !line.itemName.trim() && !line.image
 }
 
 function emptyDraft(sheet: SheetDefinition, exchangeRate: number): OrderDraft {
@@ -1005,6 +1010,7 @@ function CreateOrderDialog({
   const { contacts } = useLineContacts()
   const [accountQuery, setAccountQuery] = useState('')
   const [accountError, setAccountError] = useState(false)
+  const [itemError, setItemError] = useState(false)
   const { products: stockProducts, loading: stockLoading } = useProducts()
   const isCreate = !initialOrder
   const accountLocked = Boolean(prefill?.lineName)
@@ -1100,6 +1106,13 @@ function CreateOrderDialog({
       return false
     }
     const activePanel = formRef.current?.querySelector<HTMLElement>(`[data-order-step="${currentStep}"]`)
+    // Imported orders may have unnamed lines, so only lines added here must have an item.
+    const missingItem = currentStep === 1 ? draft.lines.findIndex((line) => line.originalSalePrice === undefined && isEmptyDraftLine(line)) : -1
+    if (missingItem >= 0) {
+      setItemError(true)
+      activePanel?.querySelectorAll<HTMLElement>('.draft-line-card')[missingItem]?.querySelector<HTMLInputElement>('.line-finder-search input')?.focus()
+      return false
+    }
     const firstInvalid = activePanel?.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(':invalid')
     if (!firstInvalid) return true
     firstInvalid.reportValidity()
@@ -1225,8 +1238,7 @@ function CreateOrderDialog({
               <section className="draft-line-card" key={index}>
                 <div className="draft-line-heading"><strong>{t('createOrder.itemNumber', { number: index + 1 })}</strong>{draft.lines.length > 1 && <button type="button" className="remove-line" onClick={() => setDraft((current) => ({ ...current, paymentStatus: '', lines: current.lines.filter((_, lineIndex) => lineIndex !== index) }))}>{t('createOrder.remove')}</button>}</div>
                 {(() => {
-                  const isEmpty = !line.productId && !line.manual && !line.itemName.trim() && !line.image
-                  if (isEmpty) {
+                  if (isEmptyDraftLine(line)) {
                     const query = lineQueries[index] ?? ''
                     const key = query.trim().toLocaleLowerCase()
                     const matches = stockProducts.filter((product) => !key || product.name.toLocaleLowerCase().includes(key)).sort((a, b) => a.name.localeCompare(b.name, 'th')).slice(0, 30)
@@ -1251,6 +1263,7 @@ function CreateOrderDialog({
                         {!stockLoading && matches.length === 0 && <li className="line-finder-empty">{stockProducts.length ? t('stock.noMatch') : t('createOrder.noStock')}</li>}
                       </ul>
                       <button type="button" className="line-finder-new" onClick={() => typeNewItem(index, query)}><Plus size={16} aria-hidden="true" />{query.trim() ? t('orderForm.newItemNamed', { name: query.trim() }) : t('orderForm.newItem')}</button>
+                      {itemError && line.originalSalePrice === undefined && <p className="form-error" role="alert">{t(draft.lines.length > 1 ? 'orderForm.itemRequiredOrRemove' : 'orderForm.itemRequired')}</p>}
                     </div>
                   }
                   if (line.productId) {
@@ -1315,7 +1328,7 @@ function CreateOrderDialog({
               </section>
             )
           })}
-          <button type="button" className="add-line-button" onClick={() => setDraft((current) => ({ ...current, paymentStatus: '', lines: [...current.lines, emptyDraftLine()] }))}><Plus size={15} /> {t('createOrder.addItem')}</button>
+          <button type="button" className="add-line-button" onClick={() => { setItemError(false); setDraft((current) => ({ ...current, paymentStatus: '', lines: [...current.lines, emptyDraftLine()] })) }}><Plus size={15} /> {t('createOrder.addItem')}</button>
           {imageError && <p className="form-error" role="alert">{imageError}</p>}
           </fieldset>
 
@@ -1447,6 +1460,12 @@ function MonthlyExpensesDialog({ sheetName, expenses, onClose, onSave }: { sheet
   )
 }
 
+type OrderListView = { query: string; searchOpen: boolean; compactList: boolean; statusFilter: string; sortBy: string; visibleCount: number }
+
+/** How each visited order list was left, by history entry, so going back from an order returns to the same place. */
+const orderListViews = new Map<string, OrderListView>()
+const orderListScroll = new Map<string, number>()
+
 function SheetOrdersPage({
   sheet,
   sheetData,
@@ -1484,12 +1503,20 @@ function SheetOrdersPage({
   const scrollRootRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
   const pullDistance = usePullToRefresh(scrollRootRef, loading, onRefresh)
-  const [query, setQuery] = useState('')
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [compactList, setCompactList] = useState(false)
-  const [statusFilter, setStatusFilter] = useState('all')
-  const [sortBy, setSortBy] = useState('newest')
-  const [visibleCount, setVisibleCount] = useState(10)
+  const [savedView] = useState(() => orderListViews.get(location.key))
+  const [query, setQuery] = useState(savedView?.query ?? '')
+  const [searchOpen, setSearchOpen] = useState(savedView?.searchOpen ?? false)
+  const [compactList, setCompactList] = useState(savedView?.compactList ?? false)
+  const [statusFilter, setStatusFilter] = useState(savedView?.statusFilter ?? 'all')
+  const [sortBy, setSortBy] = useState(savedView?.sortBy ?? 'newest')
+  const [visibleCount, setVisibleCount] = useState(savedView?.visibleCount ?? 10)
+  useEffect(() => {
+    orderListViews.set(location.key, { query, searchOpen, compactList, statusFilter, sortBy, visibleCount })
+  }, [location.key, query, searchOpen, compactList, statusFilter, sortBy, visibleCount])
+  useLayoutEffect(() => {
+    const scrollTop = orderListScroll.get(location.key)
+    if (scrollTop && scrollRootRef.current) scrollRootRef.current.scrollTop = scrollTop
+  }, [location.key])
   const [createOpen, setCreateOpen] = useState(false)
   const [expensesOpen, setExpensesOpen] = useState(false)
   const [notice, setNotice] = useState('')
@@ -1565,7 +1592,7 @@ function SheetOrdersPage({
       />
 
       <div className="screen-surface has-dock">
-        <div className="surface-scroll overscroll-y-contain" ref={scrollRootRef}>
+        <div className="surface-scroll overscroll-y-contain" ref={scrollRootRef} onScroll={(event) => { orderListScroll.set(location.key, event.currentTarget.scrollTop) }}>
           <div className="sheet-context-heading display">{sheetTitle(sheet, t)}</div>
           <PullToRefreshIndicator distance={pullDistance} refreshing={loading} />
           {searchOpen && <div className="search-panel">
@@ -1624,7 +1651,12 @@ function SheetOrdersPage({
 function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, onPersistOrder, exchangeRate, onExchangeRateChange, onLoadMoreData }: { sheet: SheetDefinition; sheetData?: SheetDataState; loading: boolean; onRefresh: () => void; onSaveOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>; onPersistOrder: PersistOrder; exchangeRate: number; onExchangeRateChange: (value: number) => void; onLoadMoreData: (sheetId: string) => void }) {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
+  const location = useLocation()
   const { orderId } = useParams()
+  // Opened from a list or a chat: go back there as it was. Opened from a link or notification: go to the month's list.
+  const cameFrom = (location.state as { from?: string } | null)?.from
+  const goBack = () => { if (cameFrom) navigate(-1); else navigate(`/admin/sheets/${sheet.id}`) }
+  const backLabel = t(cameFrom === 'chat' ? 'nav.backToChat' : 'nav.backToOrders')
   const language = i18n.resolvedLanguage ?? 'en'
   const [itemQuery, setItemQuery] = useState('')
   const [itemSort, setItemSort] = useState('sales-desc')
@@ -1637,8 +1669,8 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   const needsOrderPage = !order && Boolean(sheetData?.hasMore) && !sheetData?.loadingMore && !sheetData?.loadMoreError
   useEffect(() => { if (needsOrderPage) onLoadMoreData(sheet.id) }, [needsOrderPage, onLoadMoreData, sheet.id])
   if (loading && !sheetData) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loading')}><ScreenHeader /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /><SkeletonLine className="h-40 w-full rounded-2xl" /></div></div></section>
-  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader onBack={() => navigate(`/admin/sheets/${sheet.id}`)} backLabel={t('nav.backToOrders')} /><div className="detail-scroll"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
-  if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader onBack={() => navigate(`/admin/sheets/${sheet.id}`)} backLabel={t('nav.backToOrders')} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
+  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader onBack={goBack} backLabel={backLabel} /><div className="detail-scroll"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
+  if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader onBack={goBack} backLabel={backLabel} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
   if (!order) return <Navigate to={`/admin/sheets/${sheet.id}`} replace />
 
   const orderProfit = getProfitSummary([order])
@@ -1674,8 +1706,8 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   return (
     <section className="app-screen detail-screen" aria-label={t('screen.detail')}>
       <ScreenHeader
-        onBack={() => navigate(`/admin/sheets/${sheet.id}`)}
-        backLabel={t('nav.backToOrders')}
+        onBack={goBack}
+        backLabel={backLabel}
         actions={cancelled ? undefined : <button type="button" className="icon-button" onClick={() => setEditOpen(true)} aria-label={t('orders.edit')}><Pencil size={21} strokeWidth={2.4} /></button>}
       />
       <div className="detail-scroll">
@@ -2751,9 +2783,7 @@ function App() {
   if (authChecking) {
     return <main className="app-stage splash-stage"><div className="app-shell"><SplashScreen /></div></main>
   }
-  if (!isAdminPath) {
-    return <main className="app-stage splash-stage"><div className="app-shell"><SplashScreen showLoading={false} /></div></main>
-  }
+  if (!isAdminPath) return <Navigate to="/admin" replace />
   if (!isAdminAuthenticated && location.pathname !== '/admin') return <Navigate to="/admin" replace />
   if (!isAdminAuthenticated) {
     return <main className="app-stage"><div className="app-shell"><AdminLoginPage onLogin={login} /></div></main>
@@ -2888,7 +2918,7 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, e
         return
       }
     }
-    navigate(`/admin/sheets/${savedSheetId}/orders/${saved.id}`)
+    navigate(`/admin/sheets/${savedSheetId}/orders/${saved.id}`, { state: { from: 'chat' } })
   }
 
   return <>

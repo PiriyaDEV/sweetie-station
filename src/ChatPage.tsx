@@ -428,7 +428,7 @@ function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
       {open && <ul className="chat-orders-list">
         {orders.map(({ sheetId, sheetLabel, order }) => (
           <li key={`${sheetId}-${order.id}`}>
-            <button type="button" onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`)}>
+            <button type="button" onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`, { state: { from: 'chat' } })}>
               <span className="chat-order-main">
                 <strong>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || order.customerName || order.lineName}</strong>
                 <small>{sheetLabel} · {order.paymentStatus || '—'} · {order.shippingStatus || '—'}</small>
