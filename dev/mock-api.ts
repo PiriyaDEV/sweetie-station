@@ -38,6 +38,7 @@ export function mockApi(): Plugin {
   let snapshot: Record<string, unknown> | null = null
   const csvByGid = new Map<string, string>()
   const savedAddresses = new Map<string, unknown>()
+  const sentMessages: Record<string, unknown>[] = []
   let realLoaded: Promise<{ handlers: Record<string, (request: Request) => Promise<Response>>; cookie: string; origin: string }> | null = null
   const realFunctions = (server: { ssrLoadModule: (id: string) => Promise<Record<string, any>> }) => {
     realLoaded ??= (async () => {
@@ -112,7 +113,13 @@ export function mockApi(): Plugin {
           return response.end(await result.text())
         }
         if (url.pathname === '/api/line-chat') {
-          if (method !== 'GET') { await readBody(request); return json(response, 200, { ok: true }) }
+          if (method !== 'GET') {
+            const body = await readBody(request)
+            if (body.action !== 'send') return json(response, 200, { ok: true })
+            const sent = { messageId: `admin-${body.clientId}`, lineUserId: body.userId, sender: 'admin', type: 'text', text: body.text, payload: {}, timestamp: Date.now() }
+            sentMessages.push(sent)
+            return json(response, 201, { ok: true, message: sent })
+          }
           if (url.searchParams.get('content')) {
             const { readFile } = await import('node:fs/promises')
             response.writeHead(200, { 'content-type': 'image/png' })
@@ -125,9 +132,25 @@ export function mockApi(): Plugin {
             { messageId: 'm2', lineUserId: contact.lineUserId, sender: 'admin', type: 'text', text: 'ได้เลยค่ะ ขอที่อยู่จัดส่งด้วยนะคะ', payload: {}, timestamp: now - 500000 },
             { messageId: 'm3', lineUserId: contact.lineUserId, sender: 'customer', type: 'text', text: 'คุณพลอย ทดสอบ\n081-234-5678\n12/3 ซอยทดสอบ ถนนตัวอย่าง แขวงทดลอง เขตจำลอง กรุงเทพฯ 10500', payload: {}, timestamp: now - 400000 },
             { messageId: 'm4', lineUserId: contact.lineUserId, sender: 'customer', type: 'image', text: '', payload: {}, timestamp: now - 300000 },
+            // One photo per bank slip result.
+            ...[
+              { status: 'paid', amount: 300, orderId: 'local-slip', sheetId: 'sheet-900000000', orderLabel: 'Ploy 🍓 #1' },
+              { status: 'valid', reason: 'amountMismatch', amount: 555 },
+              { status: 'duplicate', amount: 300 },
+              { status: 'unchecked' },
+            ].map((slip, index) => ({ messageId: `slip${index}`, lineUserId: contact.lineUserId, sender: 'customer', type: 'image', text: '', payload: { slip }, timestamp: now - 200000 + index * 1000 })),
+            ...sentMessages.filter((message) => message.lineUserId === contact.lineUserId),
           ]
           if (url.searchParams.get('userId')) return json(response, 200, { messages: url.searchParams.get('before') ? [] : messages, hasMore: false, contact })
           return json(response, 200, { threads: [{ lineUserId: contact.lineUserId, displayName: contact.displayName, pictureUrl: contact.pictureUrl, lastMessage: { text: messages[2].text, type: 'text', sender: 'customer', timestamp: messages[2].timestamp }, unreadCount: 1 }] })
+        }
+        if (url.pathname === '/api/tracking') {
+          const barcode = url.searchParams.get('barcode') ?? ''
+          const events = [
+            { status: '301', description: 'อยู่ระหว่างการนำจ่าย', location: 'บางรัก 10500', at: '23/12/2569 08:40:00+07:00', receiver: '' },
+            { status: '103', description: 'รับฝาก', location: 'ลาดพร้าว 10230', at: '22/12/2569 15:12:26+07:00', receiver: '' },
+          ]
+          return json(response, 200, { configured: true, parcel: { barcode, status: '301', description: events[0].description, location: events[0].location, eventAt: events[0].at, delivered: false, events, checkedAt: Date.now() } })
         }
         if (url.pathname === '/api/line-contacts') return json(response, 200, { contacts: CONTACTS.map((contact) => ({ ...contact, address: savedAddresses.get(contact.lineUserId) ?? null })) })
         const avatar = /^\/api\/mock-avatar\/(\d+)\.svg$/.exec(url.pathname)

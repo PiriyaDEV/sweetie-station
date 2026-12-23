@@ -45,12 +45,22 @@ export function shippingBadgeClass(status: string) {
   return 'neutral'
 }
 
-// Filter keys used by the Home, Orders and Analytics status filters.
-export const STATUS_FILTERS = ['all', 'unpaid', 'deposit', 'paid', 'not-ordered', 'ordered', 'arrived', 'ready', 'packed', 'shipped', 'closed', 'cancelled', 'unlisted'] as const
+// The shorter set shown above order lists; each one covers one or more statuses.
+export const ORDER_FILTERS = ['all', 'owing', 'to-buy', 'incoming', 'to-ship', 'sent', 'cancelled'] as const
+
+/** Not paid in full yet, and not cancelled. */
+export function isOwing(order: { paymentStatus: string; shippingStatus: string }) {
+  return (order.paymentStatus === 'ยังไม่ได้ชำระ' || order.paymentStatus === 'มัดจำ') && order.shippingStatus !== 'ยกเลิก'
+}
 
 export function statusFilterLabel(filter: string, t: Translate) {
   const keys: Record<string, string> = {
     all: 'filters.allStatuses',
+    owing: 'filters.owing',
+    'to-buy': 'filters.toBuy',
+    incoming: 'filters.incoming',
+    'to-ship': 'filters.toShip',
+    sent: 'filters.sent',
     paid: 'detail.paymentFull',
     unpaid: 'detail.paymentUnpaid',
     deposit: 'detail.paymentDeposit',
@@ -69,6 +79,11 @@ export function statusFilterLabel(filter: string, t: Translate) {
 }
 
 export function orderMatchesStatus(order: { paymentStatus: string; shippingStatus: string }, filter: string) {
+  if (filter === 'owing') return isOwing(order)
+  if (filter === 'to-buy') return order.shippingStatus === 'ยังไม่ได้สั่ง'
+  if (filter === 'incoming') return order.shippingStatus === 'สั่งแล้ว' || order.shippingStatus === 'รอเข้าไทย'
+  if (filter === 'to-ship') return order.shippingStatus === 'ถึงไทยแล้ว' || order.shippingStatus === 'รอส่ง' || order.shippingStatus === 'แพ็คแล้ว'
+  if (filter === 'sent') return order.shippingStatus === 'ส่งแล้ว' || order.shippingStatus === 'ปิดออเดอร์'
   if (filter === 'paid') return order.paymentStatus === 'จ่ายเต็ม'
   if (filter === 'unpaid') return order.paymentStatus === 'ยังไม่ได้ชำระ'
   if (filter === 'deposit') return order.paymentStatus === 'มัดจำ'

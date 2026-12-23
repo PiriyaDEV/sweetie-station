@@ -200,13 +200,8 @@ export function useChatThread(lineUserId: string) {
       ? current.map((message) => message.messageId === localId ? { ...message, pending: true, failed: undefined } : message)
       : [...current, { messageId: localId, lineUserId, sender: 'admin', type: 'text', text, payload: {}, timestamp: Date.now(), pending: true }])
     try {
-      const response = await fetch('/api/line-chat', {
-        method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'send', userId: lineUserId, text, clientId }),
-      })
-      const data = await response.json().catch(() => ({})) as { message?: ChatMessage; error?: string }
-      if (!response.ok || !data.message) throw new Error(data.error || `HTTP ${response.status}`)
-      setMessages((current) => current.map((message) => message.messageId === localId ? data.message! : message))
+      const sent = await sendLineText(lineUserId, text, clientId)
+      setMessages((current) => current.map((message) => message.messageId === localId ? sent : message))
       void refreshThreads()
       return true
     } catch (cause) {
@@ -230,6 +225,17 @@ export function chatContentUrl(messageId: string) {
 
 export function formatBaht(value: number) {
   return new Intl.NumberFormat('th-TH', { maximumFractionDigits: 2 }).format(value)
+}
+
+/** Sends one LINE message to a customer. Reuse clientId when retrying the same text so it is never delivered twice. */
+export async function sendLineText(lineUserId: string, text: string, clientId: string = crypto.randomUUID()) {
+  const response = await fetch('/api/line-chat', {
+    method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'send', userId: lineUserId, text, clientId }),
+  })
+  const data = await response.json().catch(() => ({})) as { message?: ChatMessage; error?: string }
+  if (!response.ok || !data.message) throw new Error(data.error || `HTTP ${response.status}`)
+  return data.message
 }
 
 /** Thai order summary sent to the customer over LINE. */

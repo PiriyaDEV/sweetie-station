@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertTriangle, Ban, Check, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, NotebookPen, PackageCheck, Pencil, Plane, Receipt, RotateCcw, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { AlertTriangle, Ban, Check, ChevronDown, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, NotebookPen, PackageCheck, Pencil, Plane, Receipt, RotateCcw, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { OrderAddress, OrderFlow, PaymentChannel, SheetOrder, ShipMethod } from './sheet'
 import { Dropdown } from './ui/Dropdown'
@@ -12,7 +13,7 @@ function formatBaht(value: number, language: string) {
 
 const decimal = (value: string) => value.replace(',', '.').replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1')
 
-function MoneyField({ label, value, onChange, required, autoFocus, suffix = 'THB', hint }: { label: string; value: string; onChange: (value: string) => void; required?: boolean; autoFocus?: boolean; suffix?: string; hint?: string }) {
+function MoneyField({ label, value, onChange, required, autoFocus, suffix = '฿', hint }: { label: string; value: string; onChange: (value: string) => void; required?: boolean; autoFocus?: boolean; suffix?: string; hint?: string }) {
   return (
     <label className="step-field">
       <span className="field-label">{label}{required && <> <span className="required-star">*</span></>}</span>
@@ -74,12 +75,14 @@ export function ShipMethodPicker({ method, fee, onChange }: { method: ShipMethod
   )
 }
 
-export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress }: {
+export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress, dock }: {
   order: SheetOrder
   exchangeRate: number
   saving: boolean
   onSave: (next: SheetOrder) => Promise<boolean>
   onSaveContactAddress?: (address: OrderAddress) => void
+  /** Bar at the bottom of the screen that holds the button for the current step. */
+  dock?: HTMLElement | null
 }) {
   const { t, i18n } = useTranslation()
   const language = i18n.resolvedLanguage ?? 'th'
@@ -111,7 +114,15 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   const [refund, setRefund] = useState(() => String(Math.max(0, money.paid)))
   const [restockPreorder, setRestockPreorder] = useState(true)
   const [copied, setCopied] = useState(false)
+  const [showDone, setShowDone] = useState(false)
   const addressRef = useRef<HTMLElement | null>(null)
+  const currentRef = useRef<HTMLLIElement | null>(null)
+  // The step is opened from the bar at the bottom, so bring its form into view.
+  useEffect(() => {
+    if (!open || open !== current) return
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    currentRef.current?.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' })
+  }, [open, current])
   // The address card sits below the steps; bring it into view when a step asks for it.
   useEffect(() => {
     if (open !== 'address' || !addressRef.current) return
@@ -176,8 +187,6 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
       return (
         <>
           {blockers.length > 0 && <ul className="step-blockers">{blockers.map((text) => <li key={text}><AlertTriangle size={14} aria-hidden="true" />{text}</li>)}</ul>}
-          {stepBlockers(order, key, flow).includes('address') && <button type="button" className="btn btn-outline btn-sm" onClick={() => setOpen('address')}><MapPin size={15} />{t('address.add')}</button>}
-          <button type="button" className="btn btn-primary btn-sm step-start" disabled={saving || stepBlockers(order, key, flow).length > 0} onClick={() => openStep(key)}>{t(`steps.do.${key}`)}</button>
         </>
       )
     }
@@ -243,6 +252,18 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
     }
   }
 
+  // Finished steps fold away, except the latest one, which can still be undone.
+  const doneSteps = steps.filter((key) => key !== current && stepDone(order, key, flow))
+  const latestDone = doneSteps.includes(flow.step) ? flow.step : doneSteps.at(-1)
+  const foldedSteps = doneSteps.filter((key) => key !== latestDone)
+  const shownSteps = showDone ? steps : steps.filter((key) => !foldedSteps.includes(key))
+
+  const currentBlockers = current ? stepBlockers(order, current, flow) : []
+  const nextAction = !current ? null
+    : currentBlockers.includes('address') ? { label: t('address.add'), icon: <MapPin size={18} />, run: () => { setAddress(flow.address ?? { name: '', phone: '', text: '' }); setOpen('address') } }
+      : currentBlockers.some((blocker) => blocker === 'balance' || blocker === 'payment') ? { label: t('pay.add'), icon: <Wallet size={18} />, run: () => openStep('paid') }
+        : { label: t(`steps.do.${current}`), icon: STEP_ICONS[current], run: () => openStep(current) }
+
   if (flow.cancelled) {
     return (
       <section className="order-progress cancelled" aria-label={t('progress.title')}>
@@ -262,13 +283,14 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
           <span className={`fulfillment-tag ${preorder ? 'preorder' : 'ready'}`}>{t(preorder ? 'fulfillment.preorder' : 'fulfillment.ready')}</span>
           {saving && <LoaderCircle size={14} className="animate-spin" />}
         </div>
+        {foldedSteps.length > 0 && <button type="button" className="progress-fold" aria-expanded={showDone} onClick={() => setShowDone((value) => !value)}><Check size={14} aria-hidden="true" /><span>{showDone ? t('steps.hideDone') : t('steps.showDone', { count: foldedSteps.length })}</span><ChevronDown size={16} aria-hidden="true" /></button>}
         <ol>
-          {steps.map((key) => {
+          {shownSteps.map((key) => {
             const done = stepDone(order, key, flow)
             const isCurrent = key === current
             const canUndo = done && key !== 'ordered' && key !== 'paid' && key !== 'balance' && flow.step === key
             return (
-              <li key={key} className={`${done ? 'done' : ''}${isCurrent ? ' current' : ''}`}>
+              <li key={key} ref={isCurrent ? currentRef : undefined} className={`${done ? 'done' : ''}${isCurrent ? ' current' : ''}`}>
                 <span className="order-progress-dot" aria-hidden="true">{done ? <Check size={14} /> : STEP_ICONS[key]}</span>
                 <div className="order-progress-body">
                   <span className="order-progress-title">{t(`steps.${key}`)}</span>
@@ -362,6 +384,14 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
           </div>
           : <button type="button" className="btn btn-ghost btn-sm order-cancel-open" onClick={() => setOpen('cancel')}><Ban size={15} />{t('cancel.open')}</button>}
       </section>}
+
+      {dock && nextAction && open === null && createPortal(
+        <div className="order-dock">
+          <span><small>{t('steps.next')}</small><strong>{t(`steps.${current!}`)}</strong></span>
+          <button type="button" className="btn btn-primary" disabled={saving} onClick={nextAction.run}>{nextAction.icon}{nextAction.label}</button>
+        </div>,
+        dock,
+      )}
     </>
   )
 }

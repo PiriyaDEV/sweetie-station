@@ -743,7 +743,7 @@ export default function ImagePage() {
 
   return (
     <section className="app-screen image-tool-screen" aria-label={t('image.title')}>
-      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('image.title')} />
+      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} title={t('image.title')} />
       <div className="screen-surface">
         <div className="surface-scroll">
           <div className="image-tool-content">

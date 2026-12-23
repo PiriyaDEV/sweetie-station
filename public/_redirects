@@ -7,4 +7,5 @@
 /api/line-chat /.netlify/functions/line-chat 200!
 /api/push /.netlify/functions/push 200!
 /api/products /.netlify/functions/products 200!
+/api/tracking /.netlify/functions/tracking 200!
 /* /index.html 200

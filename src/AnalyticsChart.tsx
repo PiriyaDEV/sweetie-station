@@ -44,14 +44,14 @@ export default function AnalyticsChart({
           <BarChart data={data} margin={{ top: 6, right: 8, bottom: 0, left: -6 }} barGap={2} barCategoryGap="22%" accessibilityLayer>
             <CartesianGrid stroke="#f3dbe5" strokeDasharray="3 4" vertical={false} />
             <XAxis dataKey="shortLabel" interval={0} tick={{ fill: '#8f7c74', fontSize: 11 }} tickLine={false} axisLine={{ stroke: '#f0d3df' }} />
-            <YAxis tickFormatter={(value) => `${compact(Number(value))} THB`} tick={{ fill: '#8f7c74', fontSize: 10 }} tickLine={false} axisLine={false} width={62} />
+            <YAxis tickFormatter={(value) => `฿${compact(Number(value))}`} tick={{ fill: '#8f7c74', fontSize: 10 }} tickLine={false} axisLine={false} width={62} />
             <Tooltip
               cursor={{ fill: 'rgb(201 69 113 / 8%)' }}
               labelFormatter={(_, payload) => payload?.[0]?.payload?.label ?? ''}
               formatter={(value, name, item) => {
                 const point = item.payload as MonthlyChartPoint
                 const label = name === 'netProfit' ? (point.profitPartial ? partialLabel : profitLabel) : salesLabel
-                return [`${formatMoney(Number(value))} THB`, label]
+                return [`฿${formatMoney(Number(value))}`, label]
               }}
               labelStyle={{ color: '#4a3a2e', fontSize: 12, fontWeight: 700 }}
               contentStyle={{ border: 0, borderRadius: 14, boxShadow: '0 10px 24px rgb(120 60 80 / 14%)', fontSize: 12 }}

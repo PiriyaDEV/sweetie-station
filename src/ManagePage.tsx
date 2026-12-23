@@ -15,10 +15,9 @@ export default function ManagePage() {
   const navigate = useNavigate()
   return (
     <section className="app-screen manage-screen" aria-label={t('nav.manage')}>
-      <ScreenHeader />
+      <ScreenHeader title={t('nav.manage')} />
       <div className="screen-surface">
         <div className="surface-scroll">
-          <div className="sheet-context-heading display">{t('nav.manage')}</div>
           <ul className="manage-list">
             {ITEMS.map(({ key, path, icon: Icon }) => (
               <li key={key}>

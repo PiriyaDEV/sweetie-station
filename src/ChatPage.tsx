@@ -1,9 +1,9 @@
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Clock3, Copy, FileText, LoaderCircle, MapPin, MessageCircle, MessageSquareText, MoreHorizontal, PackagePlus, RefreshCw, RotateCw, Search, SendHorizontal, ShoppingBag, Trash2, X } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Check, ChevronLeft, ChevronRight, Clock3, Copy, FileText, LoaderCircle, MapPin, MessageCircle, MessageSquareText, MoreHorizontal, PackagePlus, RefreshCw, RotateCw, Search, SendHorizontal, ShoppingBag, Trash2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import sweetieAvatar from './assets/sweetie-avatar.webp'
-import { chatContentUrl, formatBaht, useChat, useChatThread, type ChatContact, type ChatMessage, type ChatThread } from './chat'
+import { buildOrderSummaryMessage, chatContentUrl, formatBaht, useChat, useChatThread, type ChatContact, type ChatMessage, type ChatThread } from './chat'
 import { normalizeLineName } from './lineContacts'
 import { NotificationPrompt } from './PushSettings'
 import type { OrderAddress, SheetOrder } from './sheet'
@@ -11,8 +11,11 @@ import { AddressFields } from './OrderSteps'
 import { imageToDataUrl } from './imageData'
 import { ProductDialog } from './ProductsPage'
 import { useProducts } from './products'
-import { flowOf, parseAddress, stepRank } from './orderFlow'
-import { useDialogAccessibility } from './ui/hooks'
+import { flowOf, orderMoney, parseAddress, stepRank } from './orderFlow'
+import { ActionSheet } from './ui/ActionSheet'
+import { buildPaymentMessage, buildTrackingMessage } from './customerMessages'
+import { owedOn } from './orderTasks'
+import { paymentStatusLabel, shippingStatusLabel } from './ui/status'
 import { BottomNavigation, ScreenHeader, SkeletonLine } from './ui/components'
 
 /** An order from any sheet, with what the chat screen needs to show and link it. */
@@ -238,10 +241,9 @@ export function ChatInboxPage() {
 
   return (
     <section className="app-screen chat-screen" aria-label={t('chat.title')}>
-      <ScreenHeader actions={<button type="button" className="icon-button" aria-label={t('chat.refresh')} onClick={() => void refresh()} disabled={refreshing}>{refreshing ? <LoaderCircle size={22} className="animate-spin" /> : <RefreshCw size={22} />}</button>} />
+      <ScreenHeader title={t('chat.title')} actions={<button type="button" className="icon-button" aria-label={t('chat.refresh')} onClick={() => void refresh()} disabled={refreshing}>{refreshing ? <LoaderCircle size={22} className="animate-spin" /> : <RefreshCw size={22} />}</button>} />
       <div className="screen-surface">
         <div className="surface-scroll">
-          <div className="sheet-context-heading display">{t('chat.title')}</div>
           <NotificationPrompt />
           <div className="chat-inbox-controls">
             <label className="search-field">
@@ -314,6 +316,39 @@ function MessageBody({ message, onOpenImage }: { message: ChatMessage; onOpenIma
   return <p className="chat-bubble-text chat-unsent">{t('chat.preview.unknown')}</p>
 }
 
+type SlipResult = { status: string; reason?: string; amount?: number; orderId?: string; sheetId?: string; orderLabel?: string }
+
+function slipOf(message: ChatMessage): SlipResult | null {
+  const slip = message.payload?.slip as SlipResult | undefined
+  return slip && typeof slip === 'object' && typeof slip.status === 'string' && slip.status !== 'notSlip' ? slip : null
+}
+
+const SLIP_PROBLEMS = ['duplicate', 'invalid', 'wrongReceiver']
+const SLIP_STATUSES = [...SLIP_PROBLEMS, 'unchecked', 'quota', 'retry', 'error']
+const SLIP_REASONS = ['noOrder', 'manyOrders', 'amountMismatch', 'saveFailed']
+
+/** What the bank slip check found, under the customer's photo. */
+function SlipNote({ slip }: { slip: SlipResult }) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const amount = slip.amount ? formatBaht(slip.amount) : ''
+  if (slip.status === 'paid') {
+    return (
+      <div className="slip-note good">
+        <Check size={15} aria-hidden="true" /><span><strong>{t('slip.paid', { amount })}</strong>{slip.orderLabel && <small>{slip.orderLabel}</small>}</span>
+        {slip.sheetId && slip.orderId && <button type="button" onClick={() => navigate(`/admin/sheets/${slip.sheetId}/orders/${slip.orderId}`, { state: { from: 'chat' } })}>{t('slip.openOrder')}</button>}
+      </div>
+    )
+  }
+  const real = slip.status === 'valid'
+  const label = real ? t(`slip.reason.${SLIP_REASONS.includes(slip.reason ?? '') ? slip.reason : 'saveFailed'}`) : t(`slip.${SLIP_STATUSES.includes(slip.status) ? slip.status : 'error'}`)
+  return (
+    <div className={`slip-note ${SLIP_PROBLEMS.includes(slip.status) ? 'bad' : 'warn'}`}>
+      <AlertTriangle size={15} aria-hidden="true" /><span><strong>{label}{amount && t('slip.amount', { amount })}</strong>{real && <small>{t('slip.addYourself')}</small>}</span>
+    </div>
+  )
+}
+
 function dayLabel(timestamp: number, language: string, t: (key: string) => string) {
   const date = new Date(timestamp)
   const now = new Date()
@@ -337,23 +372,6 @@ function PressableMessage({ onMenu, label, children }: { onMenu: () => void; lab
     <div className="chat-pressable" {...handlers} onClickCapture={(event) => { if (consumeLongPress()) { event.preventDefault(); event.stopPropagation() } }}>
       {children}
       <button type="button" className="chat-message-more" aria-label={label} onClick={onMenu}><MoreHorizontal size={16} /></button>
-    </div>
-  )
-}
-
-function ActionSheet({ title, onClose, children, labelId }: { title: string; onClose: () => void; children: ReactNode; labelId: string }) {
-  const { t } = useTranslation()
-  const ref = useRef<HTMLElement | null>(null)
-  useDialogAccessibility(ref, onClose)
-  return (
-    <div className="modal-backdrop" onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
-      <section className="create-order-modal action-sheet" ref={ref} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={labelId}>
-        <header className="modal-header">
-          <div><h2 id={labelId}>{title}</h2></div>
-          <button type="button" className="modal-close" data-dialog-initial-focus onClick={onClose} aria-label={t('stock.close')}><X size={20} /></button>
-        </header>
-        {children}
-      </section>
     </div>
   )
 }
@@ -395,7 +413,7 @@ function AddressFromMessage({ message, orders, onClose, onSave }: { message: Cha
             return (
               <label key={`${sheetId}-${order.id}`} className="check-row">
                 <input type="checkbox" checked={picked.includes(order.id)} onChange={(event) => setPicked((current) => event.target.checked ? [...current, order.id] : current.filter((id) => id !== order.id))} />
-                <span><strong>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || order.lineName}</strong><small>{sheetLabel} · {formatBaht(order.totalSales)} ฿{has ? ` · ${t('address.replaces')}` : ''}</small></span>
+                <span><strong>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || order.lineName}</strong><small>{sheetLabel} · ฿{formatBaht(order.totalSales)}{has ? ` · ${t('address.replaces')}` : ''}</small></span>
               </label>
             )
           })}
@@ -416,7 +434,7 @@ function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
   const navigate = useNavigate()
   const [open, setOpen] = useState(false)
   if (orders.length === 0) return null
-  const balanceDue = orders.reduce((sum, ref) => sum + Math.max(0, ref.order.depositTotal), 0)
+  const balanceDue = orders.reduce((sum, ref) => sum + owedOn(ref.order), 0)
   return (
     <section className={`chat-orders-banner${open ? ' open' : ''}`}>
       <button type="button" className="chat-orders-summary" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
@@ -431,11 +449,11 @@ function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
             <button type="button" onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`, { state: { from: 'chat' } })}>
               <span className="chat-order-main">
                 <strong>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || order.customerName || order.lineName}</strong>
-                <small>{sheetLabel} · {order.paymentStatus || '—'} · {order.shippingStatus || '—'}</small>
+                <small>{[sheetLabel, order.paymentStatus && paymentStatusLabel(order.paymentStatus, t), order.shippingStatus && shippingStatusLabel(order.shippingStatus, t)].filter(Boolean).join(' · ')}</small>
               </span>
               <span className="chat-order-amounts">
-                <strong>{formatBaht(order.totalSales)} ฿</strong>
-                {order.depositTotal > 0 && <small>{t('chat.due', { amount: formatBaht(order.depositTotal) })}</small>}
+                <strong>฿{formatBaht(flowOf(order).cancelled ? order.totalSales : orderMoney(order).due)}</strong>
+                {owedOn(order) > 0 && <small>{t('pay.owes', { amount: formatBaht(owedOn(order)) })}</small>}
               </span>
             </button>
           </li>
@@ -455,6 +473,8 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
   const { t, i18n } = useTranslation()
   const language = i18n.resolvedLanguage ?? 'th'
   const navigate = useNavigate()
+  const location = useLocation()
+  const cameFromOrder = (location.state as { from?: string } | null)?.from === 'order'
   const { threads } = useChat()
   const { messages, contact: loadedContact, hasOlder, loading, loadingOlder, error, loadOlder, send, discard, reload } = useChatThread(userId)
   const thread = threads.find((item) => item.lineUserId === userId)
@@ -496,6 +516,23 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
       .filter(({ order }) => order.lineUserId ? order.lineUserId === userId : nameKey !== '' && normalizeLineName(order.lineName) === nameKey)
       .sort((a, b) => b.sortTime - a.sortTime)
   }, [orders, contact.displayName, userId])
+
+  // Ready-made messages filled in from this customer's orders; each goes into the box to check before sending.
+  // Orders matched only by name may belong to someone else, so their money and tracking numbers are left out.
+  const orderReplies = useMemo(() => {
+    const own = customerOrders.map(({ order }) => order).filter((order) => order.lineUserId === userId && !flowOf(order).cancelled)
+    const sent = own.find((order) => order.trackingNo?.trim())
+    return [
+      { key: 'quickPayment', text: buildPaymentMessage(own) },
+      { key: 'quickTracking', text: sent ? buildTrackingMessage(sent) : '' },
+      { key: 'quickSummary', text: own[0] ? buildOrderSummaryMessage(own[0]) : '' },
+    ].filter((reply) => reply.text)
+  }, [customerOrders, userId])
+  const insertReply = (text: string) => {
+    setDraft((current) => current ? `${current} ${text}` : text)
+    setQuickOpen(false)
+    textareaRef.current?.focus()
+  }
 
   // Keep the view at the newest message, unless the admin scrolled up to read older ones.
   useLayoutEffect(() => {
@@ -552,7 +589,7 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
     <section className="app-screen chat-screen chat-thread-screen" aria-label={t('chat.threadWith', { name })}>
       <header className="screen-header chat-thread-header">
         <div className="screen-header-row">
-          <button type="button" className="icon-button screen-back" onClick={() => navigate('/admin/chat')} aria-label={t('chat.back')}><ChevronLeft size={24} strokeWidth={2.4} /></button>
+          <button type="button" className="icon-button screen-back" onClick={() => { if (cameFromOrder) navigate(-1); else navigate('/admin/chat') }} aria-label={t(cameFromOrder ? 'chat.backToOrder' : 'chat.back')}><ChevronLeft size={24} strokeWidth={2.4} /></button>
           <ChatAvatar pictureUrl={contact.pictureUrl} className="small" channel="line" />
           <div className="screen-heading"><h1 className="chat-thread-title">{name}</h1></div>
           <div className="screen-header-actions">
@@ -586,6 +623,7 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
                       : <div className={`chat-bubble${media ? ' media' : ''}`}>
                         <MessageBody message={message} onOpenImage={setPreviewImage} />
                       </div>}
+                    {!mine && !message.unsent && slipOf(message) && <SlipNote slip={slipOf(message)!} />}
                     <div className="chat-message-meta">
                       {message.pending ? <span className="chat-sending"><LoaderCircle size={11} className="animate-spin" />{t('chat.sending')}</span>
                         : <time dateTime={new Date(message.timestamp).toISOString()}>{new Date(message.timestamp).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>}
@@ -604,8 +642,11 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
 
         <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); submit() }}>
           {quickOpen && <ul className="chat-quick-replies" role="menu" aria-label={t('chat.quickReplies')}>
+            {orderReplies.map((reply) => (
+              <li key={reply.key}><button type="button" role="menuitem" className="from-order" onClick={() => insertReply(reply.text)}><strong>{t(`chat.${reply.key}`)}</strong><small>{reply.text}</small></button></li>
+            ))}
             {QUICK_REPLY_KEYS.map((key) => (
-              <li key={key}><button type="button" role="menuitem" onClick={() => { setDraft((current) => current ? `${current} ${t(`chat.quick.${key}`)}` : t(`chat.quick.${key}`)); setQuickOpen(false); textareaRef.current?.focus() }}>{t(`chat.quick.${key}`)}</button></li>
+              <li key={key}><button type="button" role="menuitem" onClick={() => insertReply(t(`chat.quick.${key}`))}>{t(`chat.quick.${key}`)}</button></li>
             ))}
           </ul>}
           <button type="button" className={`icon-button chat-quick-toggle${quickOpen ? ' is-active' : ''}`} aria-label={t('chat.quickReplies')} aria-expanded={quickOpen} onClick={() => setQuickOpen((value) => !value)}><MessageSquareText size={21} /></button>

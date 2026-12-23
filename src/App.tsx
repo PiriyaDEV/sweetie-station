@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
+  Coins,
   Download,
   Eye,
   EyeOff,
@@ -17,6 +19,7 @@ import {
   Minus,
   Package,
   Pencil,
+  Plane,
   Plus,
   Receipt,
   RefreshCw,
@@ -24,8 +27,11 @@ import {
   Search,
   ShieldCheck,
   ShoppingBag,
+  SlidersHorizontal,
+  Truck,
   UserRound,
   X,
+  type LucideIcon,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
@@ -37,17 +43,20 @@ import { imageToDataUrl } from './imageData'
 import { useProducts, type StockProduct } from './products'
 import { ProductsPage } from './ProductsPage'
 import { NotificationSettings } from './PushSettings'
-import { buildOrderSummaryMessage, ChatProvider, type ChatContact } from './chat'
+import { buildOrderSummaryMessage, ChatProvider, sendLineText, type ChatContact } from './chat'
 import { ChatInboxPage, ChatThreadPage, type ChatOrderRef } from './ChatPage'
 import { AddressFields, ChannelPicker, formatShipOn, OrderSteps, ShipMethodPicker } from './OrderSteps'
 import { estimatedProfit, flowOf, newPaymentId, orderMoney, receivedByChannel, shippingCosts, stepRank } from './orderFlow'
 import { useLineContacts } from './lineContacts'
+import { CustomerActions } from './CustomerActions'
+import { ParcelStatus } from './ParcelStatus'
+import { isTaskKey, orderMatchesQuery, owedOn, TASK_KEYS, tasksOf, type TaskKey } from './orderTasks'
 import { BottomNavigation, ImagePreviewDialog, ProductImage, ScreenHeader, SkeletonLine, Sparkle, StatusBadge, StatusFilterIcon } from './ui/components'
 import { Dropdown } from './ui/Dropdown'
 import { useDialogAccessibility } from './ui/hooks'
 import { confirmDiscard } from './ui/confirm'
 import { ConfirmHost } from './ui/ConfirmHost'
-import { orderMatchesStatus, paymentStatusLabel, shippingStatusLabel, statusFilterLabel, STATUS_FILTERS } from './ui/status'
+import { isOwing, ORDER_FILTERS, orderMatchesStatus, paymentStatusLabel, shippingStatusLabel, statusFilterLabel } from './ui/status'
 
 const AnalyticsChart = lazy(() => import('./AnalyticsChart'))
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
@@ -136,6 +145,7 @@ type NumericInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'v
 }
 
 function NumericInput({ value, onValueChange, integer = false, minValue, maxValue, onBlur, ...props }: NumericInputProps) {
+  const { t } = useTranslation()
   const number = Number(value)
   const outOfRange = value !== '' && (!Number.isFinite(number) || (minValue !== undefined && number < minValue) || (maxValue !== undefined && number > maxValue))
   return <input
@@ -151,7 +161,7 @@ function NumericInput({ value, onValueChange, integer = false, minValue, maxValu
       event.currentTarget.setCustomValidity('')
     }}
     onBlur={(event) => {
-      if (outOfRange) event.currentTarget.setCustomValidity('Enter a value within the allowed range.')
+      if (outOfRange) event.currentTarget.setCustomValidity(t('createOrder.outOfRange'))
       else event.currentTarget.setCustomValidity('')
       onBlur?.(event)
     }}
@@ -262,6 +272,11 @@ function formatMoney(value: number, language: string) {
   return new Intl.NumberFormat(language === 'th' ? 'th-TH' : 'en-US', {
     maximumFractionDigits: 2,
   }).format(value)
+}
+
+/** An amount as shown on screen: ฿1,200 or −฿50. */
+function baht(value: number, language: string) {
+  return `${value < 0 ? '−' : ''}฿${formatMoney(Math.abs(value), language)}`
 }
 
 function csvCell(value: string | number | null | undefined) {
@@ -446,7 +461,7 @@ function SettingsPage({ onExportBackup, backupLoading, backupMessage, onExportDa
 
   return (
     <section className="app-screen settings-screen" aria-label={t('settings.title')}>
-      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('nav.settings')} />
+      <ScreenHeader onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} title={t('nav.settings')} />
       <div className="screen-surface">
         <div className="surface-scroll">
           <div className="settings-brand"><img src={sweetieLogo} alt="" /><div><strong>Sweetie Station</strong><span>{t('settings.subtitle')}</span></div></div>
@@ -687,6 +702,72 @@ function CreateSheetDialog({ onClose, onCreate }: {
   )
 }
 
+const SEARCH_LIMIT = 30
+
+/** What was typed on the home screen, by history entry, so going back from a found order returns to the results. */
+const homeSearches = new Map<string, string>()
+
+/** Returns a scroll area to where it was when this history entry was left. */
+function useKeptScroll(rootRef: { current: HTMLDivElement | null }) {
+  const location = useLocation()
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    if (!root) return
+    const scrollTop = orderListScroll.get(location.key)
+    if (scrollTop) root.scrollTop = scrollTop
+    const onScroll = () => { orderListScroll.set(location.key, root.scrollTop) }
+    root.addEventListener('scroll', onScroll, { passive: true })
+    return () => root.removeEventListener('scroll', onScroll)
+  }, [location.key, rootRef])
+}
+
+type SheetOrderRef = { sheet: SheetDefinition; order: SheetOrder }
+
+function allOrderRefs(sheets: SheetDefinition[], dataBySheet: Record<string, SheetDataState>): SheetOrderRef[] {
+  return sheets.flatMap((sheet) => (dataBySheet[sheet.id]?.orders ?? EMPTY_ORDERS).map((order) => ({ sheet, order })))
+}
+
+/** True until every month's orders have arrived, so counts over all months are not final yet. */
+function isLoadingMonths(sheets: SheetDefinition[], dataBySheet: Record<string, SheetDataState>) {
+  return sheets.some((sheet) => { const state = dataBySheet[sheet.id]; return Boolean(state?.hasMore && !state.error && !state.loadMoreError) })
+}
+
+const TASK_ICONS: Record<TaskKey, LucideIcon> = { sendToday: CalendarDays, collect: Coins, buy: ShoppingBag, arrive: Plane, pack: Package, ship: Truck, close: ClipboardCheck }
+
+/** Orders from every month waiting for the same thing. */
+function TaskPage({ dataBySheet, sheets }: { dataBySheet: Record<string, SheetDataState>; sheets: SheetDefinition[] }) {
+  const { t } = useTranslation()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const { task } = useParams()
+  const scrollRootRef = useRef<HTMLDivElement>(null)
+  useKeptScroll(scrollRootRef)
+  const refs = useMemo(() => {
+    if (!isTaskKey(task)) return []
+    const today = formatDateInputValue(getCurrentDate())
+    // The order that has waited longest comes first; for a requested send date, the earliest date.
+    const waitingSince = ({ sheet, order }: SheetOrderRef) => task === 'sendToday' ? Date.parse(flowOf(order).shipOn) : getOrderSortTimestamp(order, sheet)
+    return allOrderRefs(sheets, dataBySheet).filter(({ order }) => tasksOf(order, today).includes(task)).sort((a, b) => waitingSince(a) - waitingSince(b))
+  }, [dataBySheet, sheets, task])
+  if (!isTaskKey(task)) return <Navigate to="/admin/home" replace />
+  const loadingMonths = isLoadingMonths(sheets, dataBySheet)
+  const cameFromHome = (location.state as { from?: string } | null)?.from === 'home'
+  return (
+    <section className="app-screen orders-screen" aria-label={t(`tasks.${task}`)}>
+      <ScreenHeader title={t(`tasks.${task}`)} subtitle={`${refs.length} ${t('orders.orders')}`} onBack={() => { if (cameFromHome) navigate(-1); else navigate('/admin/home') }} backLabel={t('tasks.title')} />
+      <div className="screen-surface">
+        <div className="surface-scroll" ref={scrollRootRef}>
+          <p className="task-hint">{t(`tasks.hint.${task}`)}</p>
+          {loadingMonths && <p className="task-loading" role="status"><LoaderCircle size={14} className="animate-spin" />{t('tasks.loading')}</p>}
+          {!loadingMonths && refs.length === 0 && <p className="sheet-message">{t('tasks.empty')}</p>}
+          <div className="cart-list">{refs.map(({ sheet, order }) => <OrderListRow key={`${sheet.id}-${order.id}`} order={order} sheet={sheet} compact />)}</div>
+        </div>
+      </div>
+      <BottomNavigation />
+    </section>
+  )
+}
+
 function HomePage({
   dataBySheet,
   monthlyExpensesBySheet,
@@ -707,12 +788,15 @@ function HomePage({
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
   const language = i18n.resolvedLanguage ?? 'en'
-  const [query, setQuery] = useState('')
+  const location = useLocation()
+  const [query, setQuery] = useState(() => homeSearches.get(location.key) ?? '')
   const [statusFilter, setStatusFilter] = useState('all')
   const [sortBy, setSortBy] = useState('month')
   const [sheetControlsOpen, setSheetControlsOpen] = useState(false)
   const [createSheetOpen, setCreateSheetOpen] = useState(false)
+  useEffect(() => { homeSearches.set(location.key, query) }, [location.key, query])
   const scrollRootRef = useRef<HTMLDivElement>(null)
+  useKeptScroll(scrollRootRef)
   const pullDistance = usePullToRefresh(scrollRootRef, refreshing, onRefresh)
 
   const sheetRows = sheets.map((sheet, index) => {
@@ -722,7 +806,7 @@ function HomePage({
     return { sheet, index, orders, error: dataBySheet[sheet.id]?.error, profit: getProfitSummary(orders, expenseTotal) }
   })
   const visibleSheets = sheetRows
-    .filter(({ sheet }) => sheetTitle(sheet, t).toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+    .filter(({ sheet }) => sheetTitle(sheet, t).toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
     .filter(({ orders }) => statusFilter === 'all' || orders.some((order) => orderMatchesStatus(order, statusFilter)))
     .sort((a, b) => {
       if (sortBy === 'sales-desc') return sheetTotal(b.orders) - sheetTotal(a.orders)
@@ -731,9 +815,22 @@ function HomePage({
       if (sortBy === 'name') return sheetTitle(a.sheet, t).localeCompare(sheetTitle(b.sheet, t))
       return a.index - b.index
     })
-  const activeFilterCount = [Boolean(query.trim()), statusFilter !== 'all', sortBy !== 'month'].filter(Boolean).length
+  const activeFilterCount = [statusFilter !== 'all', sortBy !== 'month'].filter(Boolean).length
 
   const currentSheetId = getCurrentMonthSheet(dataBySheet, sheets).id
+  const loadingMonths = isLoadingMonths(sheets, dataBySheet)
+  const orderRefs = useMemo(() => allOrderRefs(sheets, dataBySheet), [sheets, dataBySheet])
+  const taskCounts = useMemo(() => {
+    const today = formatDateInputValue(getCurrentDate())
+    const counts = new Map<TaskKey, number>()
+    for (const { order } of orderRefs) for (const task of tasksOf(order, today)) counts.set(task, (counts.get(task) ?? 0) + 1)
+    return counts
+  }, [orderRefs])
+  const visibleTasks = TASK_KEYS.filter((task) => taskCounts.get(task))
+  const searching = Boolean(query.trim())
+  const foundOrders = useMemo(() => query.trim()
+    ? orderRefs.filter(({ order }) => orderMatchesQuery(order, query)).sort((a, b) => getOrderSortTimestamp(b.order, b.sheet) - getOrderSortTimestamp(a.order, a.sheet))
+    : [], [orderRefs, query])
   const sortOptions = [
     { value: 'month', label: t('filters.monthOrder') },
     { value: 'sales-desc', label: t('filters.salesHighShort') },
@@ -743,38 +840,57 @@ function HomePage({
 
   return (
     <section className="app-screen home-screen sheets-home-screen" aria-label={t('screen.home')}>
-      <ScreenHeader
-        actions={<>
-          <button type="button" className={`icon-button${sheetControlsOpen ? ' is-active' : ''}`} aria-expanded={sheetControlsOpen} aria-controls="sheet-list-controls" aria-label={t(sheetControlsOpen ? 'sheets.hideControls' : 'sheets.showControls')} onClick={() => setSheetControlsOpen((open) => !open)}>
-            {sheetControlsOpen ? <X size={24} /> : <Search size={24} />}
-            {!sheetControlsOpen && activeFilterCount > 0 && <span className="icon-badge" aria-label={t('filters.activeCount', { count: activeFilterCount })}>{activeFilterCount}</span>}
-          </button>
-          <button type="button" className="icon-button" aria-label={t('nav.settings')} onClick={() => navigate('/admin/settings')}><UserRound size={24} /></button>
-        </>}
-      />
+      <ScreenHeader actions={<button type="button" className="icon-button" aria-label={t('nav.settings')} onClick={() => navigate('/admin/settings')}><UserRound size={24} /></button>} />
 
       <div className="screen-surface has-dock">
         <div className="surface-scroll overscroll-y-contain" ref={scrollRootRef}>
           <PullToRefreshIndicator distance={pullDistance} refreshing={refreshing} />
+          <label className="search-field home-search">
+            <Search size={18} />
+            <span className="sr-only">{t('search.orders')}</span>
+            <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('search.orders')} />
+            {query && <button type="button" className="chat-search-clear" aria-label={t('search.clear')} onClick={() => setQuery('')}><X size={16} /></button>}
+          </label>
+
+          {searching ? <section className="home-block" aria-label={t('search.results')}>
+            <div className="section-head"><h2 className="display">{t('search.results')}</h2><span>{t('sheets.orderCount', { count: foundOrders.length })}</span></div>
+            {loadingMonths && <p className="task-loading" role="status"><LoaderCircle size={14} className="animate-spin" />{t('tasks.loading')}</p>}
+            {!loadingMonths && foundOrders.length === 0 && <p className="sheet-message">{t('search.noOrders')}</p>}
+            <div className="cart-list">{foundOrders.slice(0, SEARCH_LIMIT).map(({ sheet, order }) => <OrderListRow key={`${sheet.id}-${order.id}`} order={order} sheet={sheet} compact />)}</div>
+            {foundOrders.length > SEARCH_LIMIT && <p className="list-end-note">{t('search.more', { count: SEARCH_LIMIT })}</p>}
+          </section> : <section className="home-block" aria-label={t('tasks.title')}>
+            <div className="section-head"><h2 className="display">{t('tasks.title')}</h2></div>
+            {visibleTasks.length > 0 && <div className="task-grid">
+              {visibleTasks.map((task) => {
+                const Icon = TASK_ICONS[task]
+                return <button type="button" key={task} className={`task-tile ${task}`} onClick={() => navigate(`/admin/tasks/${task}`, { state: { from: 'home' } })}>
+                  <span className="task-icon" aria-hidden="true"><Icon size={18} /></span><strong className="display">{taskCounts.get(task)}</strong><span>{t(`tasks.${task}`)}</span>
+                </button>
+              })}
+            </div>}
+            {loadingMonths || (loading && orderRefs.length === 0) ? <p className="task-loading" role="status"><LoaderCircle size={14} className="animate-spin" />{t('tasks.loading')}</p>
+              : visibleTasks.length === 0 && <p className="sheet-message">{t('tasks.none')}</p>}
+          </section>}
+
+          {(!searching || visibleSheets.length > 0) && <>
+          <div className="section-head">
+            <h2 className="display">{t('tasks.months')}</h2>
+            <span className="section-tools">{t('sheets.sheetCountShort', { count: visibleSheets.length })}
+              <button type="button" className={`icon-button${sheetControlsOpen ? ' is-active' : ''}`} aria-expanded={sheetControlsOpen} aria-controls="sheet-list-controls" aria-label={t('search.sortMonths')} onClick={() => setSheetControlsOpen((open) => !open)}>
+                <SlidersHorizontal size={20} />
+                {!sheetControlsOpen && activeFilterCount > 0 && <span className="icon-badge" aria-label={t('filters.activeCount', { count: activeFilterCount })}>{activeFilterCount}</span>}
+              </button>
+            </span>
+          </div>
           {sheetControlsOpen && <div className="search-panel" id="sheet-list-controls" aria-label={t('filters.sheetControls')}>
-            <label className="search-field" id="sheet-search">
-              <Search size={18} />
-              <span className="sr-only">{t('sheets.search')}</span>
-              <input autoFocus type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t('sheets.search')} />
-            </label>
             <div className="pill-row" role="group" aria-label={t('filters.sortSheets')}>
               {sortOptions.map((option) => <button type="button" className="pill" key={option.value} aria-pressed={sortBy === option.value} onClick={() => setSortBy(option.value)}>{option.label}</button>)}
               <Dropdown variant="pill" align="end" aria-label={t('filters.status')} value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}>
-                  {STATUS_FILTERS.map((filter) => <option key={filter} value={filter}>{statusFilterLabel(filter, t)}</option>)}
+                  {ORDER_FILTERS.map((filter) => <option key={filter} value={filter}>{statusFilterLabel(filter, t)}</option>)}
                 </Dropdown>
-              {activeFilterCount > 0 && <button type="button" className="pill" onClick={() => { setQuery(''); setStatusFilter('all'); setSortBy('month') }}>{t('filters.clear')}</button>}
+              {activeFilterCount > 0 && <button type="button" className="pill" onClick={() => { setStatusFilter('all'); setSortBy('month') }}>{t('filters.clear')}</button>}
             </div>
           </div>}
-
-          <div className="section-head">
-            <h2 className="display">{t('sheets.chooseMonth')}</h2>
-            <span>{t('sheets.sheetCountShort', { count: visibleSheets.length })}</span>
-          </div>
 
           {loading && Object.keys(dataBySheet).length === 0 ? <div className="product-grid" aria-label={t('sheet.loading')} aria-busy="true">
             {Array.from({ length: 4 }, (_, index) => <div className="grid gap-2" key={index} aria-hidden="true"><SkeletonLine className="aspect-square w-full rounded-[28px]" /><SkeletonLine className="h-5 w-3/4" /><SkeletonLine className="h-3 w-1/2" /><SkeletonLine className="h-5 w-2/3" /></div>)}
@@ -782,7 +898,7 @@ function HomePage({
             {visibleSheets.map(({ sheet, orders, error, profit }) => {
               const sheetState = dataBySheet[sheet.id]
               const images = getPreviewImages(orders, 3)
-              const unpaid = orders.filter((order) => order.paymentStatus === 'ยังไม่ได้ชำระ' || order.paymentStatus === 'มัดจำ').length
+              const unpaid = orders.filter(isOwing).length
               const sheetLoadError = error || sheetState?.error || sheetState?.loadMoreError
               const isSheetIncomplete = Boolean(!sheetLoadError && sheetState?.hasMore)
               const profitUnavailable = Boolean(sheetLoadError || isSheetIncomplete)
@@ -808,15 +924,16 @@ function HomePage({
                     {orderCountLabel}
                     {unpaid > 0 && <> · <b>{t('sheets.unpaidCount', { count: unpaid })}</b></>}
                   </span>
-                  <span className="product-price display">{profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-6 w-28 rounded-md" /> : profitUnavailable ? '—' : `${formatMoney(sheetTotal(orders), language)} THB`}</span>
+                  <span className="product-price display">{profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-6 w-28 rounded-md" /> : profitUnavailable ? '—' : `${baht(sheetTotal(orders), language)}`}</span>
                   <span className={`profit-chip${profitUnavailable ? ' unavailable' : profitTone}`} aria-busy={isSheetIncomplete}>
-                    {profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-3 w-32 rounded-full" /> : profitUnavailable ? <>{t('sheets.profit')} —</> : <>{t(profit.amount !== null && !profit.complete ? 'sheets.partialProfit' : 'sheets.profit')} {profit.amount === null ? '—' : `${profit.amount > 0 ? '+' : ''}${formatMoney(profit.amount, language)} THB`}</>}
+                    {profitUnavailable && isSheetIncomplete ? <SkeletonLine className="h-3 w-32 rounded-full" /> : profitUnavailable ? <>{t('sheets.profit')} —</> : <>{t(profit.amount !== null && !profit.complete ? 'sheets.partialProfit' : 'sheets.profit')} {profit.amount === null ? '—' : `${profit.amount > 0 ? '+' : ''}${baht(profit.amount, language)}`}</>}
                   </span>
                 </button>
               )
             })}
             {visibleSheets.length === 0 && <p className="sheet-message">{t(sheets.length === 0 ? 'sheets.empty' : 'sheets.noMatch')}</p>}
           </div>}
+          </>}
         </div>
         <div className="action-dock">
           <button type="button" className="cta cta-icon-only" aria-label={t('createSheet.open')} title={t('createSheet.open')} onClick={() => setCreateSheetOpen(true)}><Plus size={24} aria-hidden="true" /></button>
@@ -835,6 +952,8 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
   const [previewImage, setPreviewImage] = useState<{ src?: string; alt: string } | null>(null)
   const profitTone = order.profitAmount === null ? ' unavailable' : order.profitAmount < 0 ? ' negative' : ''
   const flow = flowOf(order)
+  const name = order.customerName || order.lineName
+  const owed = isOwing(order) ? owedOn(order) : 0
   const openOrder = () => navigate(`/admin/sheets/${sheet.id}/orders/${order.id}`, { state: { from: 'orders' } })
   return <>
     <article className={`order-card${compact ? ' compact' : ''}`}>
@@ -842,19 +961,19 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
         type="button"
         className="order-card-head"
         onClick={openOrder}
-        aria-label={`${t('orders.open')} ${order.customerName || order.lineName} · ${t('orders.profit')}: ${order.profitAmount === null ? '—' : `${formatMoney(order.profitAmount, language)} THB`}`}
+        aria-label={`${t('orders.open')} ${order.customerName || order.lineName} · ${t('orders.profit')}: ${order.profitAmount === null ? '—' : `${baht(order.profitAmount, language)}`}`}
       >
         <span className="order-avatar" aria-hidden="true"><LineAvatar lineName={order.lineName || order.customerName} lineUserId={order.lineUserId} size={compact ? 17 : 21} initials /></span>
         <span className="order-card-main">
-          <span className="cart-title display">{order.customerName || order.lineName}</span>
-          <span className="cart-sub">{order.lineName} · {formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}</span>
+          <span className="cart-title display">{name}</span>
+          <span className="cart-sub">{order.lineName && order.lineName !== name && `${order.lineName} · `}{formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}</span>
         </span>
         <span className="order-card-total">
-          <span className="cart-price display">{formatMoney(order.totalSales, language)}<small> THB</small></span>
-          <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {order.profitAmount === null ? '—' : `${order.profitAmount > 0 ? '+' : ''}${formatMoney(order.profitAmount, language)} THB`}</span>
+          <span className="cart-price display">{baht(flow.cancelled ? order.totalSales : orderMoney(order, flow).due, language)}</span>
+          <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {order.profitAmount === null ? '—' : `${order.profitAmount > 0 ? '+' : ''}${baht(order.profitAmount, language)}`}</span>
         </span>
         <span className="cart-badges order-card-badges">
-          <StatusBadge type="payment" status={order.paymentStatus} />
+          <StatusBadge type="payment" status={order.paymentStatus} label={owed > 0 ? t('pay.owes', { amount: formatMoney(owed, language) }) : undefined} />
           <StatusBadge type="shipping" status={order.shippingStatus} />
           {flow.shipOn && !flow.cancelled && stepRank(flow.step) < stepRank('shipped') && <span className="status-badge">{t('extras.sendOn', { date: formatShipOn(flow.shipOn, language) })}</span>}
         </span>
@@ -870,9 +989,9 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
             <button type="button" className="order-item-text" onClick={openOrder}>
               <strong>{itemName}</strong>
               <small>{t('detail.quantity', { count: line.quantity, unit: line.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}</small>
-              <small className="order-item-profit">{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${unitProfit > 0 ? '+' : ''}${formatMoney(unitProfit, language)} THB`}</small>
+              <small className="order-item-profit">{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${unitProfit > 0 ? '+' : ''}${baht(unitProfit, language)}`}</small>
             </button>
-            <button type="button" className="order-item-price" onClick={openOrder}>{formatMoney(line.salePrice, language)} THB</button>
+            <button type="button" className="order-item-price" onClick={openOrder}>{baht(line.salePrice, language)}</button>
           </li>
         })}
       </ul>}
@@ -1021,6 +1140,12 @@ function CreateOrderDialog({
   const [saveError, setSaveError] = useState('')
   const [currentStep, setCurrentStep] = useState(0)
   const formRef = useRef<HTMLFormElement>(null)
+  // Panels: 0 customer, 1 items, 2 money and delivery. A new order shows the first two together; an edit opens any of them.
+  const steps = isCreate
+    ? [{ label: t('orderForm.stepCustomerItems'), panels: [0, 1] }, { label: t('orderForm.stepMoney'), panels: [2] }]
+    : [{ label: t('createOrder.stepInfo'), panels: [0] }, { label: t('createOrder.stepItems'), panels: [1] }, { label: t('orderForm.stepMoney'), panels: [2] }]
+  const lastStep = steps.length - 1
+  const isShown = (panel: number) => steps[currentStep].panels.includes(panel)
   const exchangeRate = Number(draft.exchangeRate) || defaultExchangeRate
   const grossSales = draft.lines.reduce((sum, line) => sum + (Number(line.salePrice) || 0), 0)
   const campaignDiscount = Math.min(grossSales, Math.max(0, Number(draft.campaignDiscount) || 0))
@@ -1099,15 +1224,15 @@ function CreateOrderDialog({
   useDialogAccessibility(dialogRef, requestClose)
   const filteredImages = imageChoices.filter((choice) => `${choice.label} ${choice.itemName}`.toLocaleLowerCase().includes(imageQuery.toLocaleLowerCase()))
 
-  const validateCurrentStep = () => {
-    if (isCreate && currentStep === 0 && !draft.lineName.trim()) {
+  const validatePanel = (panel: number) => {
+    if (isCreate && panel === 0 && !draft.lineName.trim()) {
       setAccountError(true)
       formRef.current?.querySelector<HTMLInputElement>('#order-line-name')?.focus()
       return false
     }
-    const activePanel = formRef.current?.querySelector<HTMLElement>(`[data-order-step="${currentStep}"]`)
+    const activePanel = formRef.current?.querySelector<HTMLElement>(`[data-order-step="${panel}"]`)
     // Imported orders may have unnamed lines, so only lines added here must have an item.
-    const missingItem = currentStep === 1 ? draft.lines.findIndex((line) => line.originalSalePrice === undefined && isEmptyDraftLine(line)) : -1
+    const missingItem = panel === 1 ? draft.lines.findIndex((line) => line.originalSalePrice === undefined && isEmptyDraftLine(line)) : -1
     if (missingItem >= 0) {
       setItemError(true)
       activePanel?.querySelectorAll<HTMLElement>('.draft-line-card')[missingItem]?.querySelector<HTMLInputElement>('.line-finder-search input')?.focus()
@@ -1119,26 +1244,29 @@ function CreateOrderDialog({
     firstInvalid.focus()
     return false
   }
+  const validateCurrentStep = () => steps[currentStep].panels.every(validatePanel)
 
   const goToStep = (step: number) => {
     if (step < currentStep) {
+      // An edit can be saved from any step, so a step is checked before it is left.
+      if (!isCreate && !validateCurrentStep()) return
       setCurrentStep(step)
       formRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
       return
     }
-    if (step === currentStep + 1 && validateCurrentStep()) {
+    if (step > currentStep && (step === currentStep + 1 || !isCreate) && validateCurrentStep()) {
       setCurrentStep(step)
       window.requestAnimationFrame(() => formRef.current?.scrollTo({ top: 0, behavior: 'smooth' }))
     }
   }
 
   const goToNextStep = () => {
-    if (currentStep < 2) goToStep(currentStep + 1)
+    if (currentStep < lastStep) goToStep(currentStep + 1)
   }
 
-  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (saving || currentStep !== 2 || !validateCurrentStep()) return
+  const submit = async (event?: React.FormEvent<HTMLFormElement>) => {
+    event?.preventDefault()
+    if (saving || (isCreate && currentStep !== lastStep) || !validateCurrentStep()) return
     setSaving(true)
     setSaveError('')
     try {
@@ -1163,23 +1291,19 @@ function CreateOrderDialog({
         </header>
 
         <form className="order-form" ref={formRef} onSubmit={submit}>
-          <nav className="order-stepper" aria-label={t('createOrder.stepProgress', { current: currentStep + 1, total: 3 })}>
-            <ol>
-              {[
-                t('createOrder.stepInfo'),
-                t('createOrder.stepItems'),
-                t('createOrder.stepReview'),
-              ].map((label, index) => (
-                <li className={index === currentStep ? 'current' : index < currentStep ? 'complete' : ''} key={label}>
-                  <button type="button" onClick={() => goToStep(index)} disabled={index >= currentStep} aria-current={index === currentStep ? 'step' : undefined}>
-                    <span className="order-step-number">{index < currentStep ? <Check size={13} /> : index + 1}</span>
+          <nav className="order-stepper" aria-label={t('createOrder.stepProgress', { current: currentStep + 1, total: steps.length })}>
+            <ol style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }}>
+              {steps.map(({ label }, index) => (
+                <li className={index === currentStep ? 'current' : isCreate && index < currentStep ? 'complete' : ''} key={label}>
+                  <button type="button" onClick={() => goToStep(index)} disabled={index === currentStep || (isCreate && index > currentStep)} aria-current={index === currentStep ? 'step' : undefined}>
+                    <span className="order-step-number">{isCreate && index < currentStep ? <Check size={13} /> : index + 1}</span>
                     <span className="order-step-label">{label}</span>
                   </button>
                 </li>
               ))}
             </ol>
           </nav>
-          <fieldset className="order-step-panel" data-order-step="0" disabled={currentStep !== 0} hidden={currentStep !== 0}>
+          <fieldset className="order-step-panel" data-order-step="0" disabled={!isShown(0)} hidden={!isShown(0)}>
           <div className="form-section-heading form-section-heading-first"><h3>{t('createOrder.orderInfo')}</h3><span>{t('createOrder.requiredFieldsNote')}</span></div>
           {sheetOptions && onSheetChange && <label className="order-sheet-field">{t('createOrder.sheet')}<Dropdown className="field-trigger" value={sheet.id} onChange={(event) => onSheetChange(event.target.value)}>{sheetOptions.map((option) => <option key={option.id} value={option.id}>{sheetTitle(option, t)}</option>)}</Dropdown></label>}
           {isCreate ? <div className="field-block line-account-field">
@@ -1222,7 +1346,7 @@ function CreateOrderDialog({
           </>}
           </fieldset>
 
-          <fieldset className="order-step-panel" data-order-step="1" disabled={currentStep !== 1} hidden={currentStep !== 1}>
+          <fieldset className="order-step-panel" data-order-step="1" disabled={!isShown(1)} hidden={!isShown(1)}>
           <div className="form-section-heading"><h3>{t('detail.items')}</h3>{imageChoices.length > 0 && <span>{t('createOrder.monthOnlyImages', { month: sheetTitle(sheet, t) })}</span>}</div>
 
           {draft.lines.map((line, index) => {
@@ -1303,7 +1427,7 @@ function CreateOrderDialog({
                     {openPicker === index && <div className="month-image-picker">
                       <input value={imageQuery} onChange={(event) => setImageQuery(event.target.value)} placeholder={t('createOrder.filterMonthImages')} aria-label={t('createOrder.filterMonthImages')} />
                       <div className="month-image-grid">
-                        {filteredImages.map((choice) => <button type="button" key={choice.url} title={`${choice.label} · ${formatMoney(choice.salePrice, language)} THB`} onClick={() => { setDraft((current) => ({ ...current, lines: current.lines.map((currentLine, lineIndex) => lineIndex === index ? { ...currentLine, image: choice.url, images: [choice.url], imageName: '', imageIsNew: false, itemName: choice.itemName || currentLine.itemName, salePrice: choice.salePrice > 0 ? String(choice.salePrice) : currentLine.salePrice } : currentLine) })); setOpenPicker(null) }}><img src={choice.url} alt={choice.label} /><span>{choice.itemName || choice.label}<small>{formatMoney(choice.salePrice, language)} THB</small></span></button>)}
+                        {filteredImages.map((choice) => <button type="button" key={choice.url} title={`${choice.label} · ${baht(choice.salePrice, language)}`} onClick={() => { setDraft((current) => ({ ...current, lines: current.lines.map((currentLine, lineIndex) => lineIndex === index ? { ...currentLine, image: choice.url, images: [choice.url], imageName: '', imageIsNew: false, itemName: choice.itemName || currentLine.itemName, salePrice: choice.salePrice > 0 ? String(choice.salePrice) : currentLine.salePrice } : currentLine) })); setOpenPicker(null) }}><img src={choice.url} alt={choice.label} /><span>{choice.itemName || choice.label}<small>{baht(choice.salePrice, language)}</small></span></button>)}
                         {filteredImages.length === 0 && <span className="picker-empty">{t('createOrder.noMonthImages')}</span>}
                       </div>
                     </div>}
@@ -1321,8 +1445,8 @@ function CreateOrderDialog({
                 </div>}
                 {(line.productId || line.manual || line.itemName.trim() || line.image) && <div className="line-calculation-summary">
                   {fromStock && <span>{t('orderForm.costFromStock')}</span>}
-                  {line.costRMB.trim() && <span>{t('createOrder.costTHBPreview')} <strong>{formatMoney(costTHB, language)} THB</strong></span>}
-                  {previewProfit !== null && <span>{t(line.costRMB.trim() ? 'createOrder.estimatedProfit' : 'orderForm.roughProfit')} <strong className={previewProfit < 0 ? 'negative-text' : 'positive-text'}>{formatMoney(previewProfit, language)} THB</strong></span>}
+                  {line.costRMB.trim() && <span>{t('createOrder.costTHBPreview')} <strong>{baht(costTHB, language)}</strong></span>}
+                  {previewProfit !== null && <span>{t(line.costRMB.trim() ? 'createOrder.estimatedProfit' : 'orderForm.roughProfit')} <strong className={previewProfit < 0 ? 'negative-text' : 'positive-text'}>{baht(previewProfit, language)}</strong></span>}
                   {line.fulfillment === 'preorder' && !line.costRMB.trim() && <span>{t('orderForm.costLater')}</span>}
                 </div>}
               </section>
@@ -1332,12 +1456,16 @@ function CreateOrderDialog({
           {imageError && <p className="form-error" role="alert">{imageError}</p>}
           </fieldset>
 
-          <fieldset className="order-step-panel" data-order-step="2" disabled={currentStep !== 2} hidden={currentStep !== 2}>
+          <fieldset className="order-step-panel" data-order-step="2" disabled={!isShown(2)} hidden={!isShown(2)}>
+          {isCreate && <section className="campaign-form-card order-recap">
+            <h3 className="form-card-title">{t('orderForm.recap')}</h3>
+            <ul>{draft.lines.map((line, index) => <li key={index}><span className="order-recap-photo"><ProductImage src={line.image} alt="" /></span><span>{line.itemName || t('createOrder.itemNumber', { number: index + 1 })} × {line.quantity}<small>{t(`fulfillment.${line.fulfillment}`)}</small></span><strong>{baht(Number(line.salePrice) || 0, language)}</strong></li>)}</ul>
+          </section>}
           <div className="form-section-heading"><h3>{t('orderForm.moneyShipping')}</h3><span>{t('orderForm.moneyHint')}</span></div>
           <section className="campaign-form-card order-money-form">
             <label className="campaign-discount-field">
               <span className="field-label">{t('pay.discount')}</span>
-              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => updateField('campaignDiscount', value)} /><span className="campaign-currency">THB</span></span>
+              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => updateField('campaignDiscount', value)} /><span className="campaign-currency">฿</span></span>
             </label>
             <div className="form-grid two-columns">
               <label><span className="field-label">{t('pay.depositRequired')}</span><NumericInput minValue={0} value={draft.flow.depositRequired ? String(draft.flow.depositRequired) : ''} onValueChange={(value) => updateFlow({ depositRequired: Number(value) || 0 })} placeholder={t('orderForm.noDeposit')} /></label>
@@ -1361,11 +1489,11 @@ function CreateOrderDialog({
             <label><span className="field-label">{t('extras.note')}</span><textarea value={draft.flow.note} rows={2} maxLength={1000} placeholder={t('extras.notePlaceholder')} onChange={(event) => updateFlow({ note: event.target.value })} /></label>
           </section>
           <section className="campaign-form-card">
-            <div className="campaign-net-total"><span>{t('pay.items')}</span><strong>{formatMoney(grossSales, language)} THB</strong></div>
-            {campaignDiscount > 0 && <div className="campaign-net-total"><span>{t('pay.discount')}</span><strong>−{formatMoney(campaignDiscount, language)} THB</strong></div>}
-            <div className="campaign-net-total"><span>{t(`ship.${draft.flow.shipMethod}`)}</span><strong>{formatMoney(shipFee, language)} THB</strong></div>
-            <div className="campaign-net-total campaign-final-total"><span>{t('pay.total')}</span><strong>{formatMoney(netSales + shipFee, language)} THB</strong></div>
-            <div className="campaign-net-total"><span>{t('pay.outstanding')}</span><strong>{formatMoney(orderDepositDue, language)} THB</strong></div>
+            <div className="campaign-net-total"><span>{t('pay.items')}</span><strong>{baht(grossSales, language)}</strong></div>
+            {campaignDiscount > 0 && <div className="campaign-net-total"><span>{t('pay.discount')}</span><strong>−{baht(campaignDiscount, language)}</strong></div>}
+            <div className="campaign-net-total"><span>{t(`ship.${draft.flow.shipMethod}`)}</span><strong>{baht(shipFee, language)}</strong></div>
+            <div className="campaign-net-total campaign-final-total"><span>{t('pay.total')}</span><strong>{baht(netSales + shipFee, language)}</strong></div>
+            <div className="campaign-net-total"><span>{t('pay.outstanding')}</span><strong>{baht(orderDepositDue, language)}</strong></div>
           </section>
 
           {reviewExtra}
@@ -1375,14 +1503,14 @@ function CreateOrderDialog({
           <footer className="modal-actions order-modal-actions">
             <div className="form-total-summary">
               <span>{t('pay.total')}</span>
-              <strong>{formatMoney(netSales + shipFee, language)} THB</strong>
-              <small>{t('createOrder.orderDepositDue')}: {formatMoney(orderDepositDue, language)} THB</small>
+              <strong>{baht(netSales + shipFee, language)}</strong>
+              <small>{t('createOrder.orderDepositDue')}: {baht(orderDepositDue, language)}</small>
             </div>
-            <div className={`order-step-actions${currentStep === 0 ? ' two-actions' : ''}`}>
-              {currentStep > 0 && <button type="button" className="back-order-button btn btn-ghost" onClick={() => goToStep(currentStep - 1)} disabled={saving}><ChevronLeft size={15} />{t('createOrder.back')}</button>}
-              {currentStep < 2
+            <div className={`order-step-actions${!isCreate || currentStep === 0 ? ' two-actions' : ''}`}>
+              {isCreate && currentStep > 0 && <button type="button" className="back-order-button btn btn-ghost" onClick={() => goToStep(currentStep - 1)} disabled={saving}><ChevronLeft size={15} />{t('createOrder.back')}</button>}
+              {isCreate && currentStep < lastStep
                 ? <button key="next-step" type="button" className="save-order-button btn btn-primary" onClick={goToNextStep} disabled={saving}>{t('createOrder.next')}<ChevronRight size={15} /></button>
-                : <button key="submit-order" type="submit" className="save-order-button btn btn-primary" disabled={saving}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />} {saving ? t('createOrder.saving') : t(initialOrder ? 'createOrder.update' : 'createOrder.create')}</button>}
+                : <button key="submit-order" type="button" className="save-order-button btn btn-primary" disabled={saving} onClick={() => void submit()}>{saving ? <LoaderCircle size={16} className="animate-spin" /> : <Check size={16} />} {saving ? t('createOrder.saving') : t(initialOrder ? 'createOrder.update' : 'createOrder.create')}</button>}
             </div>
           </footer>
         </form>
@@ -1412,7 +1540,7 @@ function MonthlyExpensesSection({ expenses, onChange }: { expenses: MonthlyExpen
 
   return (
     <section className="monthly-expenses-section">
-      <div className="monthly-expenses-heading"><span>{t('expenses.note')}</span><strong>{formatMoney(total, language)} <small>THB</small></strong></div>
+      <div className="monthly-expenses-heading"><span>{t('expenses.note')}</span><strong>{baht(total, language)}</strong></div>
       <div className="monthly-expenses-list">
         {expenses.map((expense) => (
           <div className="monthly-expense-row" key={expense.id}>
@@ -1485,7 +1613,7 @@ function SheetOrdersPage({
   sheetData?: SheetDataState
   loading: boolean
   onRefresh: () => void
-  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>
+  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<{ sheetId: string; order: SheetOrder }>
   monthlyExpenses: MonthlyExpense[]
   onSaveMonthlyExpenses: (sheetId: string, expenses: MonthlyExpense[]) => void
   exchangeRate: number
@@ -1519,16 +1647,13 @@ function SheetOrdersPage({
   }, [location.key])
   const [createOpen, setCreateOpen] = useState(false)
   const [expensesOpen, setExpensesOpen] = useState(false)
-  const [notice, setNotice] = useState('')
   const orders = sheetData?.orders ?? EMPTY_ORDERS
   const expenseTotal = monthlyExpenses.reduce((sum, expense) => sum + expense.amount, 0)
   const totalProfit = getProfitSummary(orders, expenseTotal)
 
   const sortedOrders = useMemo(() => {
     const matching = orders.filter((order) => {
-      const searchText = `${order.lineName} ${order.customerName} ${order.lines.map((line) => line.itemName).join(' ')} ${order.paymentStatus} ${order.shippingStatus}`.toLocaleLowerCase()
-      if (!searchText.includes(query.toLocaleLowerCase())) return false
-      return orderMatchesStatus(order, statusFilter)
+      return orderMatchesQuery(order, query) && orderMatchesStatus(order, statusFilter)
     })
     return matching.sort((a, b) => {
       if (sortBy === 'sales-asc') return a.totalSales - b.totalSales
@@ -1562,14 +1687,13 @@ function SheetOrdersPage({
   const imageChoices = useMemo(() => getImageChoices(orders, t), [orders, t])
 
   const saveOrder = async (draft: OrderDraft) => {
-    await onCreateOrder(sheet.id, draft)
+    const saved = await onCreateOrder(sheet.id, draft)
     setCreateOpen(false)
-    setNotice(t('createOrder.savedNotice'))
-    window.setTimeout(() => setNotice(''), 3000)
+    navigate(`/admin/sheets/${saved.sheetId}/orders/${saved.order.id}`, { state: { from: 'orders' } })
   }
 
   const profitReady = !sheetData?.hasMore && totalProfit.amount !== null
-  const profitNote = sheetData?.hasMore ? t('sheet.loadingShort') : totalProfit.amount === null ? t('analytics.noPeriodProfitShort') : !totalProfit.complete ? `${totalProfit.knownLines}/${totalProfit.totalLines}` : ''
+  const profitNote = sheetData?.hasMore ? t('sheet.loadingShort') : totalProfit.amount === null ? t('analytics.noPeriodProfitShort') : !totalProfit.complete ? t('orders.profitKnown', { known: totalProfit.knownLines, total: totalProfit.totalLines }) : ''
   const sortOptions = [
     { value: 'newest', label: t('filters.newest') },
     { value: 'oldest', label: t('filters.oldest') },
@@ -1581,6 +1705,7 @@ function SheetOrdersPage({
   return (
     <section className="app-screen orders-screen" aria-label={t('screen.sheetOrders')}>
       <ScreenHeader
+        title={sheetTitle(sheet, t)}
         onBack={cameFromHome ? () => navigate(-1) : undefined}
         backLabel={t('nav.backToSheets')}
         actions={<>
@@ -1593,7 +1718,6 @@ function SheetOrdersPage({
 
       <div className="screen-surface has-dock">
         <div className="surface-scroll overscroll-y-contain" ref={scrollRootRef} onScroll={(event) => { orderListScroll.set(location.key, event.currentTarget.scrollTop) }}>
-          <div className="sheet-context-heading display">{sheetTitle(sheet, t)}</div>
           <PullToRefreshIndicator distance={pullDistance} refreshing={loading} />
           {searchOpen && <div className="search-panel">
             <label className="search-field">
@@ -1604,16 +1728,16 @@ function SheetOrdersPage({
           </div>}
 
           {loading && !sheetData ? <div className="stat-strip" aria-busy="true" aria-label={t('sheet.loading')}>{Array.from({ length: 3 }, (_, index) => <SkeletonLine className="h-[68px] w-full rounded-[20px]" key={index} />)}</div> : <div className="stat-strip">
-            <div className="stat-tile accent"><span>{t('orders.statSales')}</span><strong>{formatMoney(sheetTotal(orders), language)} <small>THB</small></strong></div>
+            <div className="stat-tile accent"><span>{t('orders.statSales')}</span><strong>{baht(sheetTotal(orders), language)}</strong></div>
             <>
-              <div className={`stat-tile${profitReady ? (totalProfit.amount! < 0 ? ' bad' : ' good') : ''}`}><span>{t('orders.statProfit')}</span><strong>{profitReady ? <>{formatMoney(totalProfit.amount!, language)} <small>THB</small></> : '—'}</strong>{profitNote && <em>{profitNote}</em>}</div>
-              <button type="button" className="stat-tile" onClick={() => setExpensesOpen(true)}><Pencil size={13} /><span>{t('expenses.open')}</span><strong>{formatMoney(expenseTotal, language)} <small>THB</small></strong></button>
+              <div className={`stat-tile${profitReady ? (totalProfit.amount! < 0 ? ' bad' : ' good') : ''}`}><span>{t('orders.statProfit')}</span><strong>{profitReady ? <>{baht(totalProfit.amount!, language)}</> : '—'}</strong>{profitNote && <em>{profitNote}</em>}</div>
+              <button type="button" className="stat-tile" onClick={() => setExpensesOpen(true)}><Pencil size={13} /><span>{t('expenses.open')}</span><strong>{baht(expenseTotal, language)}</strong></button>
             </>
           </div>}
 
           <div className="orders-toolbar">
             <div className="pill-row" role="group" aria-label={t('filters.status')}>
-              {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => updateStatus(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{orders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
+              {ORDER_FILTERS.map((filter) => ({ filter, count: orders.filter((order) => orderMatchesStatus(order, filter)).length })).filter(({ filter, count }) => count > 0 || filter === 'all' || filter === statusFilter).map(({ filter, count }) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => updateStatus(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{count}</span></button>)}
             </div>
           </div>
           <div className="order-list-meta">
@@ -1642,7 +1766,6 @@ function SheetOrdersPage({
       <BottomNavigation />
       {createOpen && <CreateOrderDialog sheet={sheet} imageChoices={imageChoices} defaultExchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onClose={() => setCreateOpen(false)} onSave={saveOrder} />}
       {expensesOpen && <MonthlyExpensesDialog sheetName={sheetTitle(sheet, t)} expenses={monthlyExpenses} onClose={() => setExpensesOpen(false)} onSave={(expenses) => onSaveMonthlyExpenses(sheet.id, expenses)} />}
-      {notice && <p className="app-toast" role="status">{notice}</p>}
       {exportMessage && <p className="app-toast" role="status">{exportMessage}</p>}
     </section>
   )
@@ -1664,15 +1787,17 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   const [editOpen, setEditOpen] = useState(false)
   const [editNotice, setEditNotice] = useState('')
   const [savingStatus, setSavingStatus] = useState(false)
+  const [dock, setDock] = useState<HTMLElement | null>(null)
   const order = sheetData?.orders.find((item) => item.id === orderId)
   const imageChoices = useMemo(() => getImageChoices(sheetData?.orders ?? EMPTY_ORDERS, t), [sheetData?.orders, t])
   const needsOrderPage = !order && Boolean(sheetData?.hasMore) && !sheetData?.loadingMore && !sheetData?.loadMoreError
   useEffect(() => { if (needsOrderPage) onLoadMoreData(sheet.id) }, [needsOrderPage, onLoadMoreData, sheet.id])
   if (loading && !sheetData) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loading')}><ScreenHeader /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /><SkeletonLine className="h-40 w-full rounded-2xl" /></div></div></section>
-  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader onBack={goBack} backLabel={backLabel} /><div className="detail-scroll"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
-  if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader onBack={goBack} backLabel={backLabel} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
+  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader title={t('details.title')} onBack={goBack} backLabel={backLabel} /><div className="detail-scroll"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
+  if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader title={t('details.title')} onBack={goBack} backLabel={backLabel} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
   if (!order) return <Navigate to={`/admin/sheets/${sheet.id}`} replace />
 
+  const name = order.customerName || order.lineName || t('detail.notSet')
   const orderProfit = getProfitSummary([order])
   const money = orderMoney(order)
   const roughProfit = estimatedProfit(order)
@@ -1706,31 +1831,25 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   return (
     <section className="app-screen detail-screen" aria-label={t('screen.detail')}>
       <ScreenHeader
+        title={name}
+        subtitle={sheetTitle(sheet, t)}
         onBack={goBack}
         backLabel={backLabel}
         actions={cancelled ? undefined : <button type="button" className="icon-button" onClick={() => setEditOpen(true)} aria-label={t('orders.edit')}><Pencil size={21} strokeWidth={2.4} /></button>}
       />
-      <div className="detail-scroll">
-        <div className="sheet-context-heading detail-sheet-context display">{sheetTitle(sheet, t)}</div>
-        <div className="detail-hero">
-          <span className="detail-hero-avatar" aria-label={t('detail.customer')}><LineAvatar lineName={order.lineName || order.customerName} lineUserId={order.lineUserId} size={52} /></span>
-          <div className="detail-hero-bottom">
-            <p className="detail-hero-price display">{formatMoney(cancelled ? order.totalSales : money.due, language)}<small>THB</small></p>
-            <span className={`rating-pill${profitTone}`}>
-              {order.profitPercent !== null && <><span>{formatProfitPercent(order.profitPercent, language)}</span><i aria-hidden="true" /></>}
-              <span>{t('orders.profit')} {orderProfit.amount === null ? roughProfit === null ? '—' : `≈ ${formatMoney(roughProfit, language)} THB` : `${formatMoney(orderProfit.amount, language)} THB`}</span>
-            </span>
-          </div>
+      <div className="detail-scroll order-page">
+        <div className="order-head">
+          <span className="order-avatar" aria-hidden="true"><LineAvatar lineName={order.lineName || order.customerName} lineUserId={order.lineUserId} /></span>
+          <p className="order-head-meta">{order.lineName && order.lineName !== name && <strong>{order.lineName}</strong>}<span>{formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}{order.sheetRow > 0 && ` · #${order.sheetRow}`}</span></p>
+          <p className="order-head-money">
+            <strong className="display">{baht(cancelled ? order.totalSales : money.due, language)}</strong>
+            {!cancelled && <span className={money.outstanding > 0 ? 'owes' : 'clear'}>{money.outstanding > 0 ? t('pay.owes', { amount: formatMoney(money.outstanding, language) }) : t('pay.clear')}</span>}
+          </p>
+          <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {orderProfit.amount === null ? roughProfit === null ? '—' : `≈ ${baht(roughProfit, language)}` : baht(orderProfit.amount, language)}{order.profitPercent !== null && ` · ${formatProfitPercent(order.profitPercent, language)}`}</span>
+          <CustomerActions order={order} onNotice={showEditNotice} />
         </div>
 
-        <div className="detail-main-card">
-          <Sparkle size={34} />
-          <h1 className="detail-name display">{order.customerName || order.lineName}</h1>
-          <p className="detail-lead">{order.lineName || t('detail.notSet')} · {formatOrderDate(order.day, sheet, language)} · {t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}{order.sheetRow > 0 && ` · #${order.sheetRow}`}</p>
-          <OrderSteps key={`${order.id}-${order.updatedAt ?? 0}`} order={order} exchangeRate={exchangeRate} saving={savingStatus} onSave={persist} onSaveContactAddress={order.lineUserId ? (address) => void saveContactAddress(order.lineUserId!, address) : undefined} />
-        </div>
-
-        <section className="detail-section">
+        <section className="detail-section order-items">
           <div className="section-head"><h2 className="display">{t('detail.items')}</h2><span>{t('detail.quantity', { count: order.quantity, unit: order.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}</span></div>
           {order.lines.length > 3 && <div className="item-list-controls">
             <input value={itemQuery} onChange={(event) => setItemQuery(event.target.value)} placeholder={t('orders.searchItems')} aria-label={t('orders.searchItems')} />
@@ -1749,11 +1868,11 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
                   <h3 className="cart-title display">{line.itemName || t('detail.itemNumber', { number: index + 1 })}</h3>
                   {line.imageName && <span className="cart-sub">{t('detail.photoName')}: {line.imageName}</span>}
                   <span className="cart-price-row">
-                    <span className="cart-price display">{line.salePrice ? `${formatMoney(line.salePrice, language)} THB` : '—'}</span>
+                    <span className="cart-price display">{line.salePrice ? `${baht(line.salePrice, language)}` : '—'}</span>
                     <span className="status-badge quantity">× {line.quantity}</span>
                   </span>
-                  <span className={`profit-chip${unitProfit === null ? ' unavailable' : unitProfit < 0 ? ' negative' : ''}`}>{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${formatMoney(unitProfit, language)} THB`}</span>
-                  {line.costRMB != null && <span className="cart-sub">{t('createOrder.costRMB')}: {formatMoney(line.costRMB, language)} CNY{line.costTHB != null && ` · ${formatMoney(line.costTHB, language)} THB`}</span>}
+                  <span className={`profit-chip${unitProfit === null ? ' unavailable' : unitProfit < 0 ? ' negative' : ''}`}>{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${baht(unitProfit, language)}`}</span>
+                  {line.costRMB != null && <span className="cart-sub">{t('createOrder.costRMB')}: {formatMoney(line.costRMB, language)} CNY{line.costTHB != null && ` · ${baht(line.costTHB, language)}`}</span>}
                   {line.attributes.length > 0 && <div className="item-attributes">{line.attributes.slice(0, 3).map((attribute) => <span key={`${attribute.key}-${attribute.value}`}>{fieldLabel(attribute.key, t)}: {attribute.value}</span>)}</div>}
                 </div>
               </article>
@@ -1762,18 +1881,21 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
           </div>
         </section>
 
-        <section className="detail-section">
+        <div className="order-work">
+          {order.trackingNo?.trim() && <ParcelStatus key={order.trackingNo} trackingNo={order.trackingNo.trim()} />}
+          <OrderSteps key={`${order.id}-${order.updatedAt ?? 0}`} order={order} exchangeRate={exchangeRate} saving={savingStatus} onSave={persist} onSaveContactAddress={order.lineUserId ? (address) => void saveContactAddress(order.lineUserId!, address) : undefined} dock={dock} />
+        </div>
+
+        <section className="detail-section order-summary">
           <div className="section-head"><h2 className="display">{t('details.summary')}</h2></div>
           <div className="summary-rows summary-card">
-            <div className="summary-row"><span>{t('detail.lineName')}</span><b>{order.lineName || t('detail.notSet')}</b></div>
-            <div className="summary-row"><span>{t('detail.customer')}</span><b>{order.customerName || t('detail.notSet')}</b></div>
             {order.profitPercent !== null && <div className="summary-row"><span>{t('detail.profitMargin')}</span><strong className={order.profitPercent < 0 ? 'negative-text' : 'positive-text'}>{formatProfitPercent(order.profitPercent, language)}</strong></div>}
-            <div className="summary-row"><span>{t('detail.totalProfit')}{orderProfit.amount === null && <small>{t('analytics.noPeriodProfit')}</small>}</span><strong className={orderProfit.amount === null ? 'profit-unavailable' : orderProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{orderProfit.amount === null ? '—' : `${formatMoney(orderProfit.amount, language)} THB`}</strong></div>
-            <div className="summary-row total"><span>{t('detail.totalSales')}</span><strong>{formatMoney(order.totalSales, language)} THB</strong></div>
+            <div className="summary-row"><span>{t('detail.totalProfit')}{orderProfit.amount === null && <small>{t('analytics.noPeriodProfit')}</small>}</span><strong className={orderProfit.amount === null ? 'profit-unavailable' : orderProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{orderProfit.amount === null ? '—' : `${baht(orderProfit.amount, language)}`}</strong></div>
+            <div className="summary-row total"><span>{t('detail.totalSales')}</span><strong>{baht(order.totalSales, language)}</strong></div>
           </div>
         </section>
-
       </div>
+      <div ref={setDock} />
       {editOpen && order && <CreateOrderDialog sheet={sheet} initialOrder={order} imageChoices={imageChoices} defaultExchangeRate={exchangeRate} onExchangeRateChange={onExchangeRateChange} onClose={() => setEditOpen(false)} onSave={async (draft) => { await onSaveOrder(sheet.id, draft, order); setEditOpen(false); showEditNotice(t('orders.editSaved')) }} />}
       {previewImage && <ImagePreviewDialog src={previewImage.src} alt={previewImage.alt} onClose={() => setPreviewImage(null)} />}
       {editNotice && <p className="app-toast" role="status">{editNotice}</p>}
@@ -1921,7 +2043,7 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
   return (
     <section className="app-screen analytics-screen" aria-label={t('screen.analytics')}>
       <ScreenHeader
-        onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} subtitle={t('nav.analytics')}
+        onBack={() => navigate('/admin/manage')} backLabel={t('nav.backToManage')} title={t('nav.analytics')}
         actions={loading || analyticsDataLoading ? <span className="icon-button" role="status" aria-label={t('sheet.loadingShort')}><LoaderCircle size={22} className="animate-spin" /></span> : undefined}
       />
       <div className="screen-surface">
@@ -1931,14 +2053,14 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
           {salesSheets.map((sheet) => <option key={sheet.id} value={sheet.id}>{sheetTitleWithYear(sheet, t)}</option>)}
         </Dropdown>
         <div className="pill-row mb-4" role="group" aria-label={t('filters.status')}>
-          {STATUS_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{currentOrders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
+          {ORDER_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{currentOrders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
         </div>
         {loading || analyticsDataLoading ? <div className="metric-grid" aria-busy="true" aria-label={t('sheet.loading')}>
           {Array.from({ length: 4 }, (_, index) => <div className="grid min-h-[96px] content-center gap-3 rounded-3xl bg-mist p-4" key={index} aria-hidden="true"><SkeletonLine className="h-3 w-2/5" /><SkeletonLine className="h-6 w-3/4" /><SkeletonLine className="h-2.5 w-1/2" /></div>)}
         </div> : <>
           <div className="metric-grid">
-            <article className="metric-card featured"><Sparkle size={26} /><span>{statusFilter === 'all' ? t('analytics.selectedMonthSales') : t('analytics.filteredSales')}</span><strong>{formatMoney(sheetTotal(scopedOrders), language)} <small>THB</small></strong></article>
-            <article className="metric-card"><span>{t('analytics.totalProfit')}</span><strong className={scopedProfit.amount === null ? 'profit-unavailable' : scopedProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{scopedProfit.amount === null ? '—' : <>{formatMoney(scopedProfit.amount, language)} <small>THB</small></>}</strong><em>{scopedProfit.amount === null ? t('analytics.noPeriodProfit') : scopedProfit.knownLines < scopedProfit.totalLines ? t('analytics.profitCoverage', { known: scopedProfit.knownLines, total: scopedProfit.totalLines }) : statusFilter === 'all' ? t('analytics.currentScopeProfit') : t('analytics.filteredScopeProfit')}</em></article>
+            <article className="metric-card featured"><Sparkle size={26} /><span>{statusFilter === 'all' ? t('analytics.selectedMonthSales') : t('analytics.filteredSales')}</span><strong>{baht(sheetTotal(scopedOrders), language)}</strong></article>
+            <article className="metric-card"><span>{t('analytics.totalProfit')}</span><strong className={scopedProfit.amount === null ? 'profit-unavailable' : scopedProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{scopedProfit.amount === null ? '—' : <>{baht(scopedProfit.amount, language)}</>}</strong><em>{scopedProfit.amount === null ? t('analytics.noPeriodProfit') : scopedProfit.knownLines < scopedProfit.totalLines ? t('analytics.profitCoverage', { known: scopedProfit.knownLines, total: scopedProfit.totalLines }) : statusFilter === 'all' ? t('analytics.currentScopeProfit') : t('analytics.filteredScopeProfit')}</em></article>
             <article className={`metric-card trend-card${currentSalesChange === null ? ' unavailable' : currentSalesChange < 0 ? ' negative' : ' positive'}`}>
               <span>{t('analytics.monthlyChange')}</span>
               <strong>{formatSignedPercent(currentSalesChange, language)}</strong>
@@ -1954,8 +2076,8 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
                 <strong>{formatSignedPercent(yearOverYearChange, language)}</strong>
                 <em>{previousYearSheet && yearOverYearChange !== null ? t('analytics.yearlyContext', { year: currentYear - 1 }) : t('analytics.noYearlyComparison')}</em>
               </article>
-              <article className="metric-card"><span>{t('analytics.averageSales')}</span><strong>{formatMoney(averageSales, language)} <small>THB</small></strong><em>{t('analytics.averageMonths', { count: populatedSalesSheets.length })}</em></article>
-              <article className="metric-card"><span>{t('analytics.averageProfit')}</span><strong>{averageProfit === null ? '—' : <>{formatMoney(averageProfit, language)} <small>THB</small></>}</strong><em>{averageProfit === null ? t('analytics.noProfitData') : t('analytics.profitSample', { count: recordedProfits.length })}</em></article>
+              <article className="metric-card"><span>{t('analytics.averageSales')}</span><strong>{baht(averageSales, language)}</strong><em>{t('analytics.averageMonths', { count: populatedSalesSheets.length })}</em></article>
+              <article className="metric-card"><span>{t('analytics.averageProfit')}</span><strong>{averageProfit === null ? '—' : <>{baht(averageProfit, language)}</>}</strong><em>{averageProfit === null ? t('analytics.noProfitData') : t('analytics.profitSample', { count: recordedProfits.length })}</em></article>
               <article className="metric-card"><span>{t('analytics.items')}</span><strong>{scopedOrders.reduce((sum, order) => sum + order.quantity, 0)}</strong></article>
               <article className="metric-card"><span>{t('analytics.shipped')}</span><strong>{shipped}</strong></article>
             </div>
@@ -1976,8 +2098,8 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
                       {item.attributes && <span className="cart-sub">{item.attributes}</span>}
                       <span className="cart-sub">{t('analytics.unitsSold', { count: item.quantity })}</span>
                       <span className="cart-price-row">
-                        <span className="cart-price display">{formatMoney(item.sales, language)} THB</span>
-                        <span className={`profit-chip${item.knownProfitLines === 0 ? ' unavailable' : ''}`}>{t(item.knownProfitLines > 0 && item.knownProfitLines < item.lineCount ? 'analytics.partialItemProfit' : 'analytics.itemProfit')} {item.knownProfitLines === 0 ? '—' : `${formatMoney(item.profit, language)} THB`}</span>
+                        <span className="cart-price display">{baht(item.sales, language)}</span>
+                        <span className={`profit-chip${item.knownProfitLines === 0 ? ' unavailable' : ''}`}>{t(item.knownProfitLines > 0 && item.knownProfitLines < item.lineCount ? 'analytics.partialItemProfit' : 'analytics.itemProfit')} {item.knownProfitLines === 0 ? '—' : `${baht(item.profit, language)}`}</span>
                       </span>
                     </div>
                   </li>
@@ -2024,7 +2146,7 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
               : undefined
             const change = dataBySheet[sheet.id] && !dataBySheet[sheet.id].error && !isFutureMonth ? getPercentChange(currentAmountForChange, previousAmountForChange) : null
             const width = Math.max(amount > 0 ? 5 : 0, Math.round((amount / maximum) * 100))
-            return <button type="button" className="monthly-bar-row" key={sheet.id} onClick={() => navigate(`/admin/sheets/${sheet.id}`)}><span className="monthly-bar-month">{sheetTitle(sheet, t)}<small className={change === null ? 'trend-unavailable' : change < 0 ? 'negative-text' : 'positive-text'}>{change === null ? '—' : `${formatSignedPercent(change, language)}${isThisMonth ? ' MTD' : ' MoM'}`}</small></span><span className="monthly-bar"><i style={{ width: `${width}%` }} /></span><strong>{formatMoney(amount, language)} THB</strong></button>
+            return <button type="button" className="monthly-bar-row" key={sheet.id} onClick={() => navigate(`/admin/sheets/${sheet.id}`)}><span className="monthly-bar-month">{sheetTitle(sheet, t)}<small className={change === null ? 'trend-unavailable' : change < 0 ? 'negative-text' : 'positive-text'}>{change === null ? '—' : `${formatSignedPercent(change, language)}${isThisMonth ? ' MTD' : ' MoM'}`}</small></span><span className="monthly-bar"><i style={{ width: `${width}%` }} /></span><strong>{baht(amount, language)}</strong></button>
           })}
         </section>
       </div>
@@ -2032,6 +2154,11 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
       <BottomNavigation />
     </section>
   )
+}
+
+/** Pages that count or list orders over all months, so every page of every sheet is loaded for them. */
+function showsEveryMonth(pathname: string) {
+  return pathname === '/admin/home' || pathname.startsWith('/admin/tasks/')
 }
 
 function App() {
@@ -2160,7 +2287,7 @@ function App() {
       return
     }
     const controller = new AbortController()
-    fetchAllSheets(controller.signal, targetSheets.filter((sheet) => sheet.gid), pathname === '/admin/home' ? HOME_SHEET_BATCH_SIZE : 120)
+    fetchAllSheets(controller.signal, targetSheets.filter((sheet) => sheet.gid), showsEveryMonth(pathname) ? HOME_SHEET_BATCH_SIZE : 120)
       .then((result) => setDataBySheet((current) => ({ ...current, ...result })))
       .finally(() => {
         if (!controller.signal.aborted) {
@@ -2290,7 +2417,7 @@ function App() {
   }, [allSheets, dataBySheet])
 
   useEffect(() => {
-    if (!isAdminAuthenticated || location.pathname !== '/admin/home' || loading) return
+    if (!isAdminAuthenticated || !showsEveryMonth(location.pathname) || loading) return
     const timer = window.setTimeout(() => { void loadAllHomeSheets() }, 0)
     return () => window.clearTimeout(timer)
   }, [isAdminAuthenticated, location.pathname, loading, loadAllHomeSheets])
@@ -2347,7 +2474,7 @@ function App() {
         language: i18n.resolvedLanguage === 'th' ? 'th' : 'en',
       }),
     })
-    if (response.status === 401) throw new Error('Your secure session has expired.')
+    if (response.status === 401) throw new Error(i18n.t('auth.sessionExpired'))
     if (!response.ok) throw new Error(`Sync failed (${response.status}).`)
   }, [exchangeRate, i18n.resolvedLanguage, localOrdersBySheet, localSheets, monthlyExpensesBySheet, monthlyExpenseRevisionsBySheet])
 
@@ -2726,7 +2853,7 @@ function App() {
       throw new Error(i18n.t('createOrder.insufficientStock', { items: (result.products ?? []).map((product) => i18n.t('createOrder.stockLeft', { name: product.name, count: product.stock })).join(', ') }))
     }
     if (response.status === 401) {
-      throw new Error('Your secure session has expired.')
+      throw new Error(i18n.t('auth.sessionExpired'))
     }
     if (!response.ok) {
       throw new Error(result.error || 'Could not save the order.')
@@ -2769,7 +2896,7 @@ function App() {
       body: JSON.stringify({ name: sheet.customName, kind: sheet.kind, monthKey: sheet.monthKey, year: sheet.year, templateGid: template?.gid }),
     })
     const result = await response.json().catch(() => ({})) as { error?: string; sheet?: { sheetId: string; title: string } }
-    if (response.status === 401) throw new Error('Your secure session has expired.')
+    if (response.status === 401) throw new Error(i18n.t('auth.sessionExpired'))
     if (!response.ok || !result.sheet) throw new Error(result.error || 'Could not create the sheet.')
     const created: SheetDefinition = { ...sheet, id: `sheet-${result.sheet.sheetId}`, gid: result.sheet.sheetId, titleKey: '' }
     setLocalSheets((current) => [...current, created])
@@ -2801,6 +2928,7 @@ function App() {
 
         <Routes>
           <Route path="/admin/home" element={<HomePage dataBySheet={mergedDataBySheet} monthlyExpensesBySheet={monthlyExpensesBySheet} sheets={allSheets} loading={loading} refreshing={loading && Object.keys(dataBySheet).length > 0} onRefresh={refresh} onCreateSheet={createDatabaseSheet} />} />
+          <Route path="/admin/tasks/:task" element={<TaskPage dataBySheet={mergedDataBySheet} sheets={allSheets} />} />
           <Route path="/admin/orders" element={<SheetRouteView sheet={currentMonthSheet} dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === currentMonthSheet.id} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId" element={<SheetRouteView dataBySheet={mergedDataBySheet} loading={loading} onRefresh={refresh} onCreateOrder={saveOrderToSheet} monthlyExpensesBySheet={monthlyExpensesBySheet} onSaveMonthlyExpenses={saveMonthlyExpenses} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} sheets={allSheets} onLoadMoreData={loadMoreSheetData} onExportMonthlyReport={exportMonthlyReport} exportingReport={exportingReportId === (location.pathname.split('/')[3] ?? '')} exportMessage={exportMessage} />} />
           <Route path="/admin/sheets/:sheetId/orders/:orderId" element={<OrderDetailsRoute dataBySheet={mergedDataBySheet} sheets={allSheets} loading={loading} onRefresh={refresh} onSaveOrder={saveOrderToSheet} onPersistOrder={persistOrder} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} onLoadMoreData={loadMoreSheetData} />} />
@@ -2843,7 +2971,7 @@ function SheetRouteView({
   dataBySheet: Record<string, SheetDataState>
   loading: boolean
   onRefresh: () => void
-  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<unknown>
+  onCreateOrder: (sheetId: string, draft: OrderDraft, originalOrder?: SheetOrder) => Promise<{ sheetId: string; order: SheetOrder }>
   monthlyExpensesBySheet: Record<string, MonthlyExpense[]>
   onSaveMonthlyExpenses: (sheetId: string, expenses: MonthlyExpense[]) => void
   exchangeRate: number
@@ -2908,11 +3036,8 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, e
     const { sheetId: savedSheetId, order: saved } = await onCreateOrder(sheet.id, draft)
     setOrderContact(null)
     if (sendSummary) {
-      const response = await fetch('/api/line-chat', {
-        method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ action: 'send', userId, text: buildOrderSummaryMessage(saved), clientId: crypto.randomUUID() }),
-      }).catch(() => null)
-      if (!response?.ok) {
+      const sent = await sendLineText(userId, buildOrderSummaryMessage(saved)).catch(() => null)
+      if (!sent) {
         setNotice(t('chat.summaryFailed'))
         window.setTimeout(() => setNotice(''), 4000)
         return

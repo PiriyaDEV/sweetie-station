@@ -421,10 +421,9 @@ export function ProductsPage() {
 
   return (
     <section className="app-screen stock-screen" aria-label={t('stock.title')}>
-      <ScreenHeader />
+      <ScreenHeader title={t('stock.title')} />
       <div className="screen-surface has-dock">
         <div className="surface-scroll">
-          <div className="sheet-context-heading display">{t('stock.title')}</div>
           <div className="segmented stock-tabs" role="tablist" aria-label={t('stock.tabs')}>
             {TABS.map((key) => (
               <button type="button" role="tab" key={key} aria-selected={tab === key} className={tab === key ? 'on' : ''} onClick={() => chooseTab(key)}>

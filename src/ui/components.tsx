@@ -18,8 +18,9 @@ export function Sparkle({ className = '', size = 28 }: { className?: string; siz
   )
 }
 
-/** Compact app-brand header with optional back navigation and page actions. */
-export function ScreenHeader({ onBack, backLabel, actions, subtitle, children }: {
+/** Page header: the page's own title (the shop name when none is given) with optional back navigation and page actions. */
+export function ScreenHeader({ title = 'Sweetie', onBack, backLabel, actions, subtitle, children }: {
+  title?: string
   onBack?: () => void
   backLabel?: string
   actions?: ReactNode
@@ -30,7 +31,7 @@ export function ScreenHeader({ onBack, backLabel, actions, subtitle, children }:
     <header className="screen-header">
       <div className="screen-header-row">
         {onBack && <button type="button" className="icon-button screen-back" onClick={onBack} aria-label={backLabel}><ChevronLeft size={24} strokeWidth={2.4} /></button>}
-        <div className="screen-heading"><h1 className="screen-title display">Sweetie</h1>{subtitle && <p className="screen-context">{subtitle}</p>}</div>
+        <div className="screen-heading"><h1 className="screen-title display">{title}</h1>{subtitle && <p className="screen-context">{subtitle}</p>}</div>
         {actions && <div className="screen-header-actions">{actions}</div>}
       </div>
       {children}
@@ -45,14 +46,14 @@ export function SkeletonLine({ className = '' }: { className?: string }) {
 export function StatusBadge({ status = '', type, label }: { status?: string; type: 'payment' | 'shipping' | 'quantity'; label?: string }) {
   const { t } = useTranslation()
   if (type === 'quantity') return <span className="status-badge quantity">{label}</span>
-  const text = type === 'payment' ? paymentStatusLabel(status, t) : shippingStatusLabel(status, t)
+  const text = label ?? (type === 'payment' ? paymentStatusLabel(status, t) : shippingStatusLabel(status, t))
   const className = type === 'payment' ? paymentBadgeClass(status) : shippingBadgeClass(status)
   const Icon = statusIcon(type === 'payment' ? className : `ship-${className}`)
   return <span className={`status-badge ${type} ${className}`}><Icon className="status-badge-icon" size={13} strokeWidth={2.4} aria-hidden="true" />{text}</span>
 }
 
 const STATUS_ICONS: Record<string, LucideIcon> = {
-  all: List, paid: Check, unpaid: Clock3, deposit: Coins, unlisted: CircleHelp, neutral: CircleHelp,
+  all: List, owing: Coins, 'to-buy': ShoppingBag, incoming: Plane, 'to-ship': Package, sent: Truck, paid: Check, unpaid: Clock3, deposit: Coins, unlisted: CircleHelp, neutral: CircleHelp,
   'not-ordered': Clock3, ordered: ShoppingBag, inbound: Plane, arrived: House, ready: Package, packed: PackageCheck, shipped: Truck, closed: ClipboardCheck, cancelled: Ban,
 }
 
@@ -98,7 +99,7 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
-  const isHome = location.pathname === '/admin/home'
+  const isHome = location.pathname === '/admin/home' || location.pathname.startsWith('/admin/tasks/')
   const isAnalytics = location.pathname === '/admin/analytics'
   const isSettings = location.pathname === '/admin/settings'
   const isImage = location.pathname === '/admin/image'
