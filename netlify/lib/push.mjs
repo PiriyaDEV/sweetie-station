@@ -86,6 +86,30 @@ export async function notifyNewCustomerMessages(messages, contacts = new Map()) 
   }
 }
 
+/** Sends one notification to every subscribed device: { type, title, body, url }. Never throws. */
+export async function notifyAdmins({ type, title, body, url }) {
+  try {
+    const subscriptions = await listPushSubscriptions()
+    if (subscriptions.length === 0) return { sent: 0 }
+    const payload = JSON.stringify({ type, title, body, url, icon: '/icons/sweetie-v2-192.png', timestamp: Date.now() })
+    const keys = sendForTests ? null : await getVapidKeys()
+    const subject = process.env.URL || 'https://sweetie-station.netlify.app'
+    const results = await Promise.allSettled(subscriptions.map((subscription) => sendForTests
+      ? sendForTests(subscription, payload)
+      : webpush.sendNotification(subscription, payload, { TTL: 60 * 60 * 24, urgency: 'high', vapidDetails: { subject, publicKey: keys.publicKey, privateKey: keys.privateKey } })))
+    let sent = 0
+    for (const [index, result] of results.entries()) {
+      if (result.status === 'fulfilled') { sent += 1; continue }
+      const status = result.reason?.statusCode
+      if (status === 404 || status === 410) await deletePushSubscription(subscriptions[index].endpoint).catch(() => {})
+    }
+    return { sent }
+  } catch (error) {
+    console.error('Could not send a notification.', error instanceof Error ? error.message : error)
+    return { sent: 0 }
+  }
+}
+
 /** Sends a sample notification to one stored device, so the admin can check notifications work. */
 export async function sendTestNotification(endpoint) {
   const subscription = (await listPushSubscriptions()).find((item) => item.endpoint === endpoint)

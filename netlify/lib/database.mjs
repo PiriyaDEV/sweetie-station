@@ -101,21 +101,13 @@ function asOrderLine(line) {
   }
 }
 
-export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
-  if (testAdapter) return testAdapter.listOrdersPage(sheetId, offset, limit)
-  const db = pool()
-  const countResult = await db.query('SELECT COUNT(*)::int AS total FROM orders WHERE sheet_id = $1', [sheetId])
-  const total = Number(countResult.rows[0]?.total || 0)
-  const orderResult = await db.query(
-    `SELECT id, sheet_id, sheet_row, day, line_name, line_user_id, customer_name,
+const ORDER_COLUMNS = `id, sheet_id, sheet_row, day, line_name, line_user_id, customer_name,
             payment_status, shipping_status, exchange_rate, is_campaign, campaign_discount,
             gross_sales, total_sales, bank_total, deposit_total, profit_amount, profit_percent,
-            quantity, source_type, updated_at, tracking_no, flow
-       FROM orders WHERE sheet_id = $1
-      ORDER BY sheet_row ASC, id ASC OFFSET $2 LIMIT $3`,
-    [sheetId, offset, limit],
-  )
-  const ids = orderResult.rows.map((row) => row.id)
+            quantity, source_type, updated_at, tracking_no, flow`
+
+async function withLines(db, orderRows) {
+  const ids = orderRows.map((row) => row.id)
   let linesByOrder = new Map()
   if (ids.length) {
     const linesResult = await db.query(
@@ -133,7 +125,21 @@ export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
     linesByOrder = new Map(ids.map((id) => [id, []]))
     for (const line of linesResult.rows) linesByOrder.get(line.order_id)?.push(asOrderLine(line))
   }
-  const orders = orderResult.rows.map((row) => asOrder(row, linesByOrder.get(row.id) || []))
+  return orderRows.map((row) => asOrder(row, linesByOrder.get(row.id) || []))
+}
+
+export async function listOrdersPage(sheetId, offset = 0, limit = 120) {
+  if (testAdapter) return testAdapter.listOrdersPage(sheetId, offset, limit)
+  const db = pool()
+  const countResult = await db.query('SELECT COUNT(*)::int AS total FROM orders WHERE sheet_id = $1', [sheetId])
+  const total = Number(countResult.rows[0]?.total || 0)
+  const orderResult = await db.query(
+    `SELECT ${ORDER_COLUMNS}
+       FROM orders WHERE sheet_id = $1
+      ORDER BY sheet_row ASC, id ASC OFFSET $2 LIMIT $3`,
+    [sheetId, offset, limit],
+  )
+  const orders = await withLines(db, orderResult.rows)
   return {
     orders,
     hasMore: offset + orders.length < total,
@@ -694,4 +700,84 @@ export async function saveContactAddress(lineUserId, address) {
      ON CONFLICT (line_user_id) DO UPDATE SET address = EXCLUDED.address`,
     [lineUserId, Date.now(), JSON.stringify(address)],
   )
+}
+
+/** A customer's orders that use the step flow and are still open, as [{ sheetId, order }], oldest first. */
+export async function listOpenFlowOrdersForCustomer(lineUserId) {
+  if (testAdapter) return testAdapter.listOpenFlowOrdersForCustomer(lineUserId)
+  const db = pool()
+  const result = await db.query(
+    `SELECT ${ORDER_COLUMNS}
+       FROM orders o
+       JOIN app_sheets s ON s.id = o.sheet_id AND s.is_active = TRUE
+      WHERE o.line_user_id = $1 AND o.flow ? 'step' AND o.flow->>'step' <> 'closed'
+        AND COALESCE(jsonb_typeof(o.flow->'cancelled'), 'null') = 'null'
+      ORDER BY o.created_at ASC LIMIT 50`,
+    [lineUserId],
+  )
+  const orders = await withLines(db, result.rows)
+  return orders.map((order, index) => ({ sheetId: result.rows[index].sheet_id, order }))
+}
+
+/** Remembers a slip's bank reference. Returns false when that slip was already used. */
+export async function claimSlip({ transRef, messageId, lineUserId, amount, orderId }) {
+  if (testAdapter) return testAdapter.claimSlip({ transRef, messageId, lineUserId, amount, orderId })
+  const result = await pool().query(
+    `INSERT INTO slip_checks (trans_ref, message_id, line_user_id, amount, order_id, checked_at)
+     VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (trans_ref) DO NOTHING`,
+    [transRef, messageId, lineUserId, amount, orderId ?? null, Date.now()],
+  )
+  return (result.rowCount ?? 0) > 0
+}
+
+/** Stores the slip check result on the chat message, so the chat shows it. */
+export async function setLineMessageSlip(messageId, slip) {
+  if (testAdapter) return testAdapter.setLineMessageSlip(messageId, slip)
+  await pool().query(
+    `UPDATE line_messages SET payload = COALESCE(payload, '{}'::jsonb) || jsonb_build_object('slip', $2::jsonb) WHERE message_id = $1`,
+    [messageId, JSON.stringify(slip)],
+  )
+}
+
+/** Shipped Thailand Post parcels not yet delivered: [{ sheetId, orderId, barcode, balance }]. */
+export async function listParcelsToTrack() {
+  if (testAdapter) return testAdapter.listParcelsToTrack()
+  const result = await pool().query(
+    `SELECT o.sheet_id, o.id, o.tracking_no, o.deposit_total
+       FROM orders o LEFT JOIN parcel_tracking t ON t.barcode = UPPER(o.tracking_no)
+      WHERE o.flow->>'step' = 'shipped' AND o.flow->>'shipMethod' IN ('ems', 'registered')
+        AND o.tracking_no <> '' AND COALESCE(t.delivered, FALSE) = FALSE
+      ORDER BY o.updated_at DESC LIMIT 300`,
+  )
+  return result.rows.map((row) => ({ sheetId: row.sheet_id, orderId: row.id, barcode: String(row.tracking_no).trim().toUpperCase(), balance: numeric(row.deposit_total) }))
+}
+
+export async function getParcelTracking(barcode) {
+  if (testAdapter) return testAdapter.getParcelTracking(barcode)
+  const result = await pool().query('SELECT * FROM parcel_tracking WHERE barcode = $1', [barcode])
+  const row = result.rows[0]
+  return row ? { barcode: row.barcode, status: row.status, description: row.description, location: row.location, eventAt: row.event_at, delivered: Boolean(row.delivered), events: Array.isArray(row.events) ? row.events : [], checkedAt: numeric(row.checked_at) } : null
+}
+
+export async function saveParcelTracking(parcel) {
+  if (testAdapter) return testAdapter.saveParcelTracking(parcel)
+  await pool().query(
+    `INSERT INTO parcel_tracking (barcode, status, description, location, event_at, delivered, events, checked_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8)
+     ON CONFLICT (barcode) DO UPDATE SET status=EXCLUDED.status, description=EXCLUDED.description, location=EXCLUDED.location,
+       event_at=EXCLUDED.event_at, delivered=EXCLUDED.delivered, events=EXCLUDED.events, checked_at=EXCLUDED.checked_at`,
+    [parcel.barcode, parcel.status, parcel.description, parcel.location, parcel.eventAt, parcel.delivered, JSON.stringify(parcel.events), parcel.checkedAt],
+  )
+}
+
+/** Closes a shipped order once its parcel is delivered, unless money is still owed. Returns true when it closed. */
+export async function closeDeliveredOrder(orderId) {
+  if (testAdapter) return testAdapter.closeDeliveredOrder(orderId)
+  const result = await pool().query(
+    `UPDATE orders SET flow = jsonb_set(flow, '{step}', '"closed"'), shipping_status = 'ปิดออเดอร์', updated_at = $2
+      WHERE id = $1 AND flow->>'step' = 'shipped' AND deposit_total <= 0
+        AND COALESCE(jsonb_typeof(flow->'cancelled'), 'null') = 'null'`,
+    [orderId, Date.now()],
+  )
+  return (result.rowCount ?? 0) > 0
 }

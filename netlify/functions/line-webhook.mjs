@@ -1,9 +1,10 @@
 import { validLineSignature, fetchLineProfile, userIdsFromEvents, messagesFromEvents, unsentMessageIdsFromEvents } from '../lib/line.mjs'
 import { upsertLineContact, insertLineMessage, markLineMessagesUnsent } from '../lib/database.mjs'
 import { notifyNewCustomerMessages } from '../lib/push.mjs'
+import { checkSlipMessage } from '../lib/slip-check.mjs'
 
 // Public endpoint called by LINE. Authenticated only by the x-line-signature header.
-export default async function handler(request) {
+export default async function handler(request, context) {
   const channelSecret = process.env.LINE_CHANNEL_SECRET || ''
   const accessToken = process.env.LINE_CHANNEL_ACCESS_TOKEN || ''
   if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 })
@@ -39,5 +40,13 @@ export default async function handler(request) {
 
   // Tell the admin's devices about new customer messages; redelivered events are skipped above.
   await notifyNewCustomerMessages(newMessages, contacts)
+
+  // Customer photos may be bank slips: check them after answering LINE, so the webhook stays fast.
+  const images = newMessages.filter((message) => message.type === 'image' && message.sender === 'customer')
+  if (images.length) {
+    const checks = Promise.all(images.map((message) => checkSlipMessage(message, { accessToken })))
+    if (typeof context?.waitUntil === 'function') context.waitUntil(checks)
+    else await checks
+  }
   return new Response('OK', { status: 200 })
 }
