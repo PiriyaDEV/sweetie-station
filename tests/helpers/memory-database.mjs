@@ -2,7 +2,7 @@ import { InsufficientStockError, lotDemands, OrderCancelledError, restockLotsFor
 import { allocateFifo, settleOrder, stepRank } from '../../netlify/lib/order-flow.mjs'
 
 export function createMemoryDatabaseAdapter() {
-  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [] }
+  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [], slips: new Map(), parcels: new Map() }
   return {
     state,
     setAppState(snapshot) { state.snapshot = snapshot ? structuredClone(snapshot) : null },
@@ -158,6 +158,33 @@ export function createMemoryDatabaseAdapter() {
     },
     async saveContactAddress(lineUserId, address) {
       state.contacts.set(lineUserId, { lineUserId, displayName: '', pictureUrl: '', ...state.contacts.get(lineUserId), address: structuredClone(address) })
+    },
+    async listOpenFlowOrdersForCustomer(lineUserId) {
+      return [...state.orders.entries()]
+        .filter(([, order]) => order.lineUserId === lineUserId && order.flow?.step && order.flow.step !== 'closed' && !order.flow.cancelled)
+        .map(([key, order]) => ({ sheetId: key.slice(0, key.length - order.id.length - 1), order: structuredClone(order) }))
+    },
+    async claimSlip(slip) {
+      if (state.slips.has(slip.transRef)) return false
+      state.slips.set(slip.transRef, structuredClone(slip))
+      return true
+    },
+    async setLineMessageSlip(messageId, slip) {
+      const message = state.messages.get(messageId)
+      if (message) message.payload = { ...message.payload, slip: structuredClone(slip) }
+    },
+    async listParcelsToTrack() {
+      return [...state.orders.entries()]
+        .filter(([, order]) => order.flow?.step === 'shipped' && ['ems', 'registered'].includes(order.flow.shipMethod) && order.trackingNo && !state.parcels.get(order.trackingNo.toUpperCase())?.delivered)
+        .map(([key, order]) => ({ sheetId: key.slice(0, key.length - order.id.length - 1), orderId: order.id, barcode: order.trackingNo.trim().toUpperCase(), balance: order.depositTotal ?? 0 }))
+    },
+    async getParcelTracking(barcode) { return structuredClone(state.parcels.get(barcode) ?? null) },
+    async saveParcelTracking(parcel) { state.parcels.set(parcel.barcode, structuredClone(parcel)) },
+    async closeDeliveredOrder(orderId) {
+      const order = [...state.orders.values()].find((item) => item.id === orderId)
+      if (order?.flow?.step !== 'shipped' || order.flow.cancelled || order.depositTotal > 0) return false
+      order.flow.step = 'closed'
+      return true
     },
     async listAppSheets() { return [...state.sheets.values()].map((sheet) => structuredClone(sheet)) },
   }

@@ -709,8 +709,8 @@ export async function listOpenFlowOrdersForCustomer(lineUserId) {
   const result = await db.query(
     `SELECT ${ORDER_COLUMNS}
        FROM orders o
-       JOIN app_sheets s ON s.id = o.sheet_id AND s.is_active = TRUE
-      WHERE o.line_user_id = $1 AND o.flow ? 'step' AND o.flow->>'step' <> 'closed'
+      WHERE o.sheet_id IN (SELECT id FROM app_sheets WHERE is_active = TRUE)
+        AND o.line_user_id = $1 AND o.flow ? 'step' AND o.flow->>'step' <> 'closed'
         AND COALESCE(jsonb_typeof(o.flow->'cancelled'), 'null') = 'null'
       ORDER BY o.created_at ASC LIMIT 50`,
     [lineUserId],
