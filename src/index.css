@@ -71,6 +71,10 @@
   --page-gradient: linear-gradient(180deg, #f6aec8 0%, #fbcfe0 22%, #fde6ef 48%, #fbf1f5 74%, #f8f4f6 100%);
   --card: #ffffff;
   --gutter: 18px;
+  /* Screen edges the system keeps for the clock, notch or home bar. */
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
   --leaf: #3dbe3a;
   --leaf-soft: #e5f7e4;
   --sky-soft: #dff1f8;
@@ -179,7 +183,7 @@ img { max-width: 100%; }
    Shared components
    =================================================================== */
 /* Compact Instagram-style app header */
-.screen-header { flex: none; border-bottom: 1px solid rgb(245 217 229 / 70%); padding: max(10px, env(safe-area-inset-top)) var(--gutter) 8px; background: var(--white); color: var(--ink); }
+.screen-header { flex: none; border-bottom: 1px solid rgb(245 217 229 / 70%); padding: max(10px, var(--safe-t)) var(--gutter) 8px; background: var(--white); color: var(--ink); }
 .screen-header-row { display: flex; align-items: center; gap: 8px; min-height: 44px; }
 .screen-heading { display: grid; flex: 1; min-width: 0; gap: 0; }
 .screen-context { margin: 0; overflow: hidden; color: var(--muted); font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
@@ -1756,3 +1760,41 @@ html, body, #root { background: var(--white) !important; }
 .post-x-progress progress::-webkit-progress-bar { background: var(--white); }
 .post-x-progress progress::-webkit-progress-value { background: var(--pink); }
 .post-x-progress progress::-moz-progress-bar { background: var(--pink); }
+
+/* ===================================================================
+   Edge to edge: iPhone Duo puts the clock and battery in a strip on the right.
+   Backgrounds, bars and dividers fill the whole screen; text and buttons stay clear of the strip.
+   =================================================================== */
+.app-screen { padding-right: var(--safe-r); padding-left: var(--safe-l); }
+.app-screen.splash-screen { padding-right: 0; padding-left: 0; }
+/* The strip is empty at the bottom, so the tabs spread across the full width. */
+.bottom-nav {
+  margin-right: calc(var(--safe-r) * -1); margin-left: calc(var(--safe-l) * -1);
+  padding-right: max(8px, var(--safe-l)); padding-left: max(8px, var(--safe-l));
+}
+/* Bars keep their content clear and continue their own background and divider into the strip. */
+.screen-header, .order-dock, .chat-orders-banner { position: relative; }
+:is(.screen-header, .order-dock, .chat-composer, .chat-orders-banner, .chat-thread-surface)::before,
+:is(.screen-header, .order-dock, .chat-composer, .chat-orders-banner, .chat-thread-surface)::after {
+  position: absolute; top: 0; bottom: 0; box-sizing: content-box; border: 0 solid transparent;
+  border-top: inherit; border-bottom: inherit; background: inherit; content: ''; pointer-events: none;
+}
+/* Overlap the bar's own 1px divider so the line runs straight through. */
+:is(.screen-header, .chat-orders-banner)::before, :is(.screen-header, .chat-orders-banner)::after { bottom: -1px; }
+:is(.order-dock, .chat-composer)::before, :is(.order-dock, .chat-composer)::after { top: -1px; }
+/* The bars sit above the chat background, which also runs into the strip. */
+:is(.chat-composer, .chat-orders-banner)::before, :is(.chat-composer, .chat-orders-banner)::after { z-index: 1; }
+:is(.screen-header, .order-dock, .chat-composer, .chat-orders-banner, .chat-thread-surface)::before { right: 100%; width: var(--safe-l); }
+:is(.screen-header, .order-dock, .chat-composer, .chat-orders-banner, .chat-thread-surface)::after { left: 100%; width: var(--safe-r); }
+/* A transparent border adds to each dialog's own padding while the dimmed backdrop still covers it. */
+.modal-backdrop, .confirm-backdrop { border: solid transparent; border-width: var(--safe-t) var(--safe-r) 0 var(--safe-l); }
+.app-toast { right: calc(18px + var(--safe-r)); left: calc(18px + var(--safe-l)); }
+@media (min-width: 768px) {
+  .app-screen { left: calc(248px + var(--safe-l)); padding-left: 0; }
+  .desktop-sidebar { width: calc(248px + var(--safe-l)); padding-top: max(26px, var(--safe-t)); padding-left: calc(18px + var(--safe-l)); }
+  .app-toast { right: calc(var(--gutter) + var(--safe-r)); left: calc(248px + var(--gutter) + var(--safe-l)); }
+}
+/* Home Screen app: iOS can report 100% shorter than the screen, so size the page like the shell. */
+@media (display-mode: standalone) {
+  html, body, #root { height: 100dvh; }
+}
