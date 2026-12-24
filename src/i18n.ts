@@ -1,6 +1,7 @@
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { flowResources } from './i18nFlow'
+import { postXResources } from './i18nPostX'
 import { workResources } from './i18nWork'
 
 const resources = {
@@ -207,8 +208,8 @@ function fillMissing(base: Tree, extra: Tree): Tree {
 
 void i18n.use(initReactI18next).init({
   resources: {
-    en: { translation: fillMissing(fillMissing(resources.en.translation as unknown as Tree, flowResources.en), workResources.en) },
-    th: { translation: fillMissing(fillMissing(resources.th.translation as unknown as Tree, flowResources.th), workResources.th) },
+    en: { translation: fillMissing(fillMissing(resources.en.translation as unknown as Tree, flowResources.en), { ...workResources.en, ...postXResources.en }) },
+    th: { translation: fillMissing(fillMissing(resources.th.translation as unknown as Tree, flowResources.th), { ...workResources.th, ...postXResources.th }) },
   },
   lng: initialLanguage,
   fallbackLng: 'en',

@@ -781,3 +781,111 @@ export async function closeDeliveredOrder(orderId) {
   )
   return (result.rowCount ?? 0) > 0
 }
+
+export async function readSocialSetting(id) {
+  if (testAdapter) return testAdapter.readSocialSetting(id)
+  const result = await pool().query('SELECT value FROM social_settings WHERE id = $1', [id])
+  return result.rows[0]?.value ?? null
+}
+
+export async function writeSocialSetting(id, value) {
+  if (testAdapter) return testAdapter.writeSocialSetting(id, value)
+  await pool().query(
+    `INSERT INTO social_settings (id, value, updated_at) VALUES ($1, $2::jsonb, $3)
+     ON CONFLICT (id) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at`,
+    [id, JSON.stringify(value), Date.now()],
+  )
+}
+
+export async function deleteSocialSetting(id) {
+  if (testAdapter) return testAdapter.deleteSocialSetting(id)
+  await pool().query('DELETE FROM social_settings WHERE id = $1', [id])
+}
+
+export async function listXThreads(instagramIds) {
+  if (testAdapter) return testAdapter.listXThreads(instagramIds)
+  if (!instagramIds.length) return []
+  const result = await pool().query('SELECT instagram_id, parts, done FROM x_threads WHERE instagram_id = ANY($1::text[])', [instagramIds])
+  return result.rows.map((row) => ({ instagramId: row.instagram_id, parts: row.parts, done: row.done }))
+}
+
+/** Saves an Instagram post with its photos. Older posts beyond `keep` are dropped, except those still waiting to go on X. */
+export async function saveInstagramPost({ id, code, images, ...post }, keep = 12) {
+  if (testAdapter) return testAdapter.saveInstagramPost({ id, code, images, ...post }, keep)
+  const client = await pool().connect()
+  try {
+    await client.query('BEGIN')
+    await client.query('DELETE FROM instagram_posts WHERE id = $1 OR code = $2', [id, code])
+    await client.query('INSERT INTO instagram_posts (id, code, post, saved_at) VALUES ($1, $2, $3::jsonb, $4)', [id, code, JSON.stringify({ ...post, imageIds: images.map((image) => image.id) }), Date.now()])
+    for (const image of images) await client.query('INSERT INTO instagram_photos (id, post_id, type, data) VALUES ($1, $2, $3, $4)', [image.id, id, image.type, image.data])
+    await client.query(
+      `DELETE FROM instagram_posts WHERE id NOT IN (SELECT id FROM instagram_posts ORDER BY saved_at DESC LIMIT $1)
+       AND id NOT IN (SELECT instagram_id FROM x_threads WHERE NOT done)`, [keep])
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
+/** Saved Instagram posts, last saved first. */
+export async function listSavedInstagramPosts() {
+  if (testAdapter) return testAdapter.listSavedInstagramPosts()
+  const result = await pool().query('SELECT id, code, post FROM instagram_posts ORDER BY saved_at DESC')
+  return result.rows.map((row) => ({ ...row.post, id: row.id, code: row.code }))
+}
+
+export async function deleteInstagramPost(id) {
+  if (testAdapter) return testAdapter.deleteInstagramPost(id)
+  await pool().query('DELETE FROM instagram_posts WHERE id = $1', [id])
+}
+
+export async function readInstagramPhoto(id) {
+  if (testAdapter) return testAdapter.readInstagramPhoto(id)
+  const result = await pool().query('SELECT type, data FROM instagram_photos WHERE id = $1', [id])
+  return result.rows[0] ?? null
+}
+
+/** Threads that are not on X yet, oldest first. */
+export async function listWaitingXThreads() {
+  if (testAdapter) return testAdapter.listWaitingXThreads()
+  const result = await pool().query('SELECT instagram_id, parts, done FROM x_threads WHERE NOT done ORDER BY updated_at')
+  return result.rows.map((row) => ({ instagramId: row.instagram_id, parts: row.parts, done: row.done }))
+}
+
+/** Stores a new thread plan. False when this Instagram post already has one. */
+export async function createXThread(instagramId, parts) {
+  if (testAdapter) return testAdapter.createXThread(instagramId, parts)
+  const result = await pool().query(
+    'INSERT INTO x_threads (instagram_id, parts, updated_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (instagram_id) DO NOTHING RETURNING instagram_id',
+    [instagramId, JSON.stringify(parts), Date.now()],
+  )
+  return result.rows.length > 0
+}
+
+export async function saveXThread(instagramId, parts, done) {
+  if (testAdapter) return testAdapter.saveXThread(instagramId, parts, done)
+  await pool().query('UPDATE x_threads SET parts = $2::jsonb, done = $3, updated_at = $4 WHERE instagram_id = $1', [instagramId, JSON.stringify(parts), done, Date.now()])
+}
+
+/** Takes the thread for one step, so two open tabs cannot post the same part. */
+export async function lockXThread(instagramId, milliseconds) {
+  if (testAdapter) return testAdapter.lockXThread(instagramId, milliseconds)
+  const now = Date.now()
+  const result = await pool().query('UPDATE x_threads SET locked_until = $2 WHERE instagram_id = $1 AND locked_until < $3 RETURNING instagram_id', [instagramId, now + milliseconds, now])
+  return result.rows.length > 0
+}
+
+export async function unlockXThread(instagramId) {
+  if (testAdapter) return testAdapter.unlockXThread(instagramId)
+  await pool().query('UPDATE x_threads SET locked_until = 0 WHERE instagram_id = $1', [instagramId])
+}
+
+/** Forgets a thread, unless a step is running right now. */
+export async function deleteXThread(instagramId) {
+  if (testAdapter) return testAdapter.deleteXThread(instagramId)
+  const result = await pool().query('DELETE FROM x_threads WHERE instagram_id = $1 AND locked_until < $2 RETURNING instagram_id', [instagramId, Date.now()])
+  return result.rows.length > 0
+}

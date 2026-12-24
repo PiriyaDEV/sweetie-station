@@ -8,4 +8,6 @@
 /api/push /.netlify/functions/push 200!
 /api/products /.netlify/functions/products 200!
 /api/tracking /.netlify/functions/tracking 200!
+/api/social /.netlify/functions/social 200!
+/api/x-auth /.netlify/functions/x-auth 200!
 /* /index.html 200

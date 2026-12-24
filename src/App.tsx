@@ -41,6 +41,7 @@ import ImagePage from './ImagePage'
 import ManagePage from './ManagePage'
 import { imageToDataUrl } from './imageData'
 import { useProducts, type StockProduct } from './products'
+import PostToXPage from './PostToXPage'
 import { ProductsPage } from './ProductsPage'
 import { NotificationSettings } from './PushSettings'
 import { buildOrderSummaryMessage, ChatProvider, sendLineText, type ChatContact } from './chat'
@@ -2938,6 +2939,7 @@ function App() {
           <Route path="/admin/chat/:userId" element={<ChatThreadRoute dataBySheet={mergedDataBySheet} sheets={allSheets} onCreateOrder={saveOrderToSheet} onPersistOrder={persistOrder} exchangeRate={exchangeRate} onExchangeRateChange={setExchangeRate} />} />
           <Route path="/admin/manage" element={<ManagePage />} />
           <Route path="/admin/image" element={<ImagePage />} />
+          <Route path="/admin/post-x" element={<PostToXPage />} />
           <Route path="/admin/settings" element={<SettingsPage onExportBackup={exportFullBackup} backupLoading={backupLoading} backupMessage={backupMessage} onExportDateRange={exportDateRange} rangeExportLoading={rangeExportLoading} rangeExportMessage={rangeExportMessage} onLogout={logout} />} />
           <Route path="*" element={<Navigate to="/admin/home" replace />} />
         </Routes>

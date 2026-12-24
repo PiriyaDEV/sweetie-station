@@ -34,6 +34,17 @@ async function readBody(request: IncomingMessage) {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}') } catch { return {} }
 }
 
+/** Posts as the post-to-x skill would save them. The mock never reads Instagram or posts to X. */
+async function savedPosts() {
+  const { readFile } = await import('node:fs/promises')
+  const data = await Promise.all(['line-group', 'all-products'].map((name) => readFile(`public/post-x/${name}.jpg`)))
+  const captions = ['ของเข้าใหม่วันนี้ค่ะ ✨', 'เปิดพรี! พวงกุญแจ Chiikawa Clinic 🏥', '🔥🔥CLEARANCE SALE🔥🔥\nSanrio ราคาดีม้ากกก แถมส่งฟรีไปเลย\n\nสอบถาม/สั่งซื้อ line : @sweetie.station']
+  return captions.map((caption, index) => ({
+    id: String(100 + index), code: `mock${index}`, caption, takenAt: Math.floor(Date.now() / 1000) - (2 - index) * 86_400, skipped: 0,
+    images: Array.from({ length: [1, 3, 10][index] }, (_, photo) => ({ id: String(1000 * (index + 1) + photo), type: 'image/jpeg', data: data[photo % 2] })),
+  }))
+}
+
 export function mockApi(): Plugin {
   let snapshot: Record<string, unknown> | null = null
   const csvByGid = new Map<string, string>()
@@ -44,11 +55,12 @@ export function mockApi(): Plugin {
     realLoaded ??= (async () => {
       process.env.SWEETIE_ADMIN_USERNAME = 'mock-admin'
       process.env.SWEETIE_SESSION_SECRET = 'mock-session-secret'
-      const [products, orders, contacts, sheets, session, database, memory] = await Promise.all([
+      const [products, orders, contacts, sheets, social, session, database, memory] = await Promise.all([
         server.ssrLoadModule('/netlify/functions/products.mjs'),
         server.ssrLoadModule('/netlify/functions/orders.mjs'),
         server.ssrLoadModule('/netlify/functions/line-contacts.mjs'),
         server.ssrLoadModule('/netlify/functions/sheets.mjs'),
+        server.ssrLoadModule('/netlify/functions/social.mjs'),
         server.ssrLoadModule('/netlify/lib/session.mjs'),
         server.ssrLoadModule('/netlify/lib/database.mjs'),
         server.ssrLoadModule('/tests/helpers/memory-database.mjs'),
@@ -57,8 +69,10 @@ export function mockApi(): Plugin {
       const saveContactAddress = adapter.saveContactAddress?.bind(adapter)
       adapter.saveContactAddress = async (lineUserId: string, address: unknown) => { savedAddresses.set(lineUserId, address); return saveContactAddress ? saveContactAddress(lineUserId, address) : true }
       database.setDatabaseAdapterForTests(adapter)
+      Object.assign(process.env, { INSTAGRAM_ACCESS_TOKEN: '', X_API_POSTING: '' })
+      for (const post of await savedPosts()) await adapter.saveInstagramPost(post)
       return {
-        handlers: { products: products.default, orders: orders.default, 'line-contacts': contacts.default, sheets: sheets.default },
+        handlers: { products: products.default, orders: orders.default, 'line-contacts': contacts.default, sheets: sheets.default, social: social.default },
         cookie: `sweetie_session=${session.createSessionToken('mock-admin', 'mock-session-secret')}`,
         origin: 'http://mock.local',
       }
@@ -104,13 +118,13 @@ export function mockApi(): Plugin {
           return response.end(await result.text())
         }
         // Stock, orders and saved addresses run the real Netlify functions against the in-memory test database.
-        if (url.pathname === '/api/products' || url.pathname === '/api/orders' || (url.pathname === '/api/line-contacts' && method === 'PUT')) {
+        if (url.pathname === '/api/products' || url.pathname === '/api/social' || url.pathname === '/api/orders' || (url.pathname === '/api/line-contacts' && method === 'PUT')) {
           const real = await realFunctions(server)
           const body = method === 'GET' || method === 'DELETE' ? undefined : JSON.stringify(await readBody(request))
-          const name = url.pathname.slice(5) as 'products' | 'orders' | 'line-contacts' | 'sheets'
+          const name = url.pathname.slice(5) as 'products' | 'orders' | 'line-contacts' | 'sheets' | 'social'
           const result: Response = await real.handlers[name](new Request(`${real.origin}${url.pathname}${url.search}`, { method, headers: { cookie: real.cookie, origin: real.origin, 'content-type': 'application/json' }, body }))
-          response.writeHead(result.status, { 'content-type': 'application/json' })
-          return response.end(await result.text())
+          response.writeHead(result.status, { 'content-type': result.headers.get('content-type') ?? 'application/json' })
+          return response.end(Buffer.from(await result.arrayBuffer()))
         }
         if (url.pathname === '/api/line-chat') {
           if (method !== 'GET') {

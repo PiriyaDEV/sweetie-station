@@ -2,7 +2,7 @@ import { InsufficientStockError, lotDemands, OrderCancelledError, restockLotsFor
 import { allocateFifo, settleOrder, stepRank } from '../../netlify/lib/order-flow.mjs'
 
 export function createMemoryDatabaseAdapter() {
-  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [], slips: new Map(), parcels: new Map() }
+  const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [], slips: new Map(), parcels: new Map(), socialSettings: new Map(), xThreads: new Map(), instagramPosts: new Map(), instagramPhotos: new Map() }
   return {
     state,
     setAppState(snapshot) { state.snapshot = snapshot ? structuredClone(snapshot) : null },
@@ -186,6 +186,36 @@ export function createMemoryDatabaseAdapter() {
       order.flow.step = 'closed'
       return true
     },
+    async readSocialSetting(id) { return structuredClone(state.socialSettings.get(id) ?? null) },
+    async writeSocialSetting(id, value) { state.socialSettings.set(id, structuredClone(value)) },
+    async deleteSocialSetting(id) { state.socialSettings.delete(id) },
+    async listXThreads(ids) { return ids.filter((id) => state.xThreads.has(id)).map((id) => { const { parts, done } = state.xThreads.get(id); return structuredClone({ instagramId: id, parts, done }) }) },
+    async saveInstagramPost({ id, code, images, ...post }) {
+      state.instagramPosts.delete(id)
+      state.instagramPosts.set(id, { ...structuredClone(post), id, code, imageIds: images.map((image) => image.id) })
+      for (const image of images) state.instagramPhotos.set(image.id, { type: image.type, data: image.data })
+    },
+    async listSavedInstagramPosts() { return structuredClone([...state.instagramPosts.values()].reverse()) },
+    async deleteInstagramPost(id) {
+      for (const image of state.instagramPosts.get(id)?.imageIds ?? []) state.instagramPhotos.delete(image)
+      state.instagramPosts.delete(id)
+    },
+    async readInstagramPhoto(id) { return state.instagramPhotos.get(id) ?? null },
+    async listWaitingXThreads() { return [...state.xThreads].filter(([, thread]) => !thread.done).map(([instagramId, { parts, done }]) => structuredClone({ instagramId, parts, done })) },
+    async createXThread(id, parts) {
+      if (state.xThreads.has(id)) return false
+      state.xThreads.set(id, { parts: structuredClone(parts), done: false, lockedUntil: 0 })
+      return true
+    },
+    async saveXThread(id, parts, done) { Object.assign(state.xThreads.get(id), { parts: structuredClone(parts), done }) },
+    async lockXThread(id, milliseconds) {
+      const thread = state.xThreads.get(id)
+      if (!thread || thread.lockedUntil >= Date.now()) return false
+      thread.lockedUntil = Date.now() + milliseconds
+      return true
+    },
+    async unlockXThread(id) { const thread = state.xThreads.get(id); if (thread) thread.lockedUntil = 0 },
+    async deleteXThread(id) { return (state.xThreads.get(id)?.lockedUntil ?? Infinity) < Date.now() && state.xThreads.delete(id) },
     async listAppSheets() { return [...state.sheets.values()].map((sheet) => structuredClone(sheet)) },
   }
 }

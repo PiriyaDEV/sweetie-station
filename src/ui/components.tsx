@@ -1,5 +1,5 @@
 import { useRef, useState, type ReactNode } from 'react'
-import { Ban, BarChart3, Check, ChevronLeft, CircleHelp, ClipboardCheck, ClipboardList, Clock3, Coins, Home, House, ImagePlus, LayoutGrid, List, MessageCircle, Package, PackageCheck, Plane, Settings, ShoppingBag, Truck, X, type LucideIcon } from 'lucide-react'
+import { Ban, BarChart3, Check, ChevronLeft, CircleHelp, ClipboardCheck, ClipboardList, Clock3, Coins, Home, House, ImagePlus, LayoutGrid, List, MessageCircle, Package, PackageCheck, Plane, Send, Settings, ShoppingBag, Truck, X, type LucideIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router'
 import sweetieLogo from '../assets/sweetie-logo.webp'
@@ -103,11 +103,12 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
   const isAnalytics = location.pathname === '/admin/analytics'
   const isSettings = location.pathname === '/admin/settings'
   const isImage = location.pathname === '/admin/image'
+  const isPostX = location.pathname === '/admin/post-x'
   const isChat = location.pathname === '/admin/chat' || location.pathname.startsWith('/admin/chat/')
   const isStock = location.pathname === '/admin/stock'
   const { totalUnread } = useChat()
   const isOrders = location.pathname === '/admin/orders' || location.pathname.startsWith('/admin/sheets/')
-  const isManage = location.pathname === '/admin/manage' || isAnalytics || isImage || isSettings
+  const isManage = location.pathname === '/admin/manage' || isAnalytics || isImage || isPostX || isSettings
   const allItems = [
     { key: 'home', path: '/admin/home', active: isHome, icon: <Home size={23} fill={isHome ? 'currentColor' : 'none'} /> },
     { key: 'orders', path: '/admin/orders', active: isOrders, icon: <ClipboardList size={23} /> },
@@ -115,6 +116,7 @@ export function BottomNavigation({ desktop = false }: { desktop?: boolean }) {
     { key: 'chat', path: '/admin/chat', active: isChat, icon: <MessageCircle size={23} fill={isChat ? 'currentColor' : 'none'} />, badge: totalUnread },
     { key: 'analytics', path: '/admin/analytics', active: isAnalytics, icon: <BarChart3 size={23} /> },
     { key: 'image', path: '/admin/image', active: isImage, icon: <ImagePlus size={23} /> },
+    { key: 'postX', path: '/admin/post-x', active: isPostX, icon: <Send size={23} /> },
     { key: 'settings', path: '/admin/settings', active: isSettings, icon: <Settings size={23} /> },
   ]
   // The phone bar keeps five tabs; analytics, image and settings live under "Manage". The desktop sidebar has room for all.

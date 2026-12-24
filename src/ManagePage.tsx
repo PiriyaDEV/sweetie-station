@@ -1,4 +1,4 @@
-import { BarChart3, ChevronRight, ImagePlus, Settings } from 'lucide-react'
+import { BarChart3, ChevronRight, ImagePlus, Send, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 import { BottomNavigation, ScreenHeader } from './ui/components'
@@ -6,6 +6,7 @@ import { BottomNavigation, ScreenHeader } from './ui/components'
 const ITEMS = [
   { key: 'analytics', path: '/admin/analytics', icon: BarChart3 },
   { key: 'image', path: '/admin/image', icon: ImagePlus },
+  { key: 'postX', path: '/admin/post-x', icon: Send },
   { key: 'settings', path: '/admin/settings', icon: Settings },
 ] as const
 

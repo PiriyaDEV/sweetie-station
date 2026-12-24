@@ -12,6 +12,7 @@
     "dev:mock": "MOCK_API=1 vite --port 5199",
     "test:flows": "node --test tests/*.test.mjs",
     "replace:excel": "node --env-file=.env scripts/replace-excel.mjs",
+    "x:queue": "node --env-file=.env scripts/x-queue.mjs",
     "sync:be": "node --env-file=.env scripts/sync-master-to-db.mjs --target production",
     "sync:be:local": "node --env-file=.env scripts/sync-master-to-db.mjs --target local",
     "db:migrate:local": "netlify database migrations apply",

@@ -36,3 +36,6 @@ __pycache__/
 
 # Real income/expense workbook with customer data; never commit it.
 /docs/รายรับ-รายจ่าย*
+
+# Photos prepared by `npm run x:queue`
+/.post-to-x/
