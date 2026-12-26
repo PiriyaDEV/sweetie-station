@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { LoaderCircle, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import sweetieAvatar from './assets/sweetie-avatar.webp'
+import type { OrderAddress } from './sheet'
 
 /** Compare LINE names ignoring case, spaces, emoji and punctuation ("Pound 🐻" matches "pound"). */
 export function normalizeLineName(name: string) {
@@ -11,6 +12,19 @@ export function normalizeLineName(name: string) {
 export type LineContact = { lineUserId: string; displayName: string; pictureUrl: string; updatedAt: number; address?: { name: string; phone: string; text: string } | null }
 
 type LineContactsState = { contacts: LineContact[]; loading: boolean; knownNames: string[] }
+/** Lets the provider hear about a saved address, so the next order starts with it without a reload. */
+const addressListeners = new Set<(lineUserId: string, address: OrderAddress) => void>()
+
+/** Remembers a customer's latest delivery address on their LINE contact, for their next order. */
+export async function saveContactAddress(lineUserId: string, address: OrderAddress) {
+  try {
+    const response = await fetch('/api/line-contacts', { method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ lineUserId, address }) })
+    if (response.ok) for (const listener of addressListeners) listener(lineUserId, address)
+  } catch {
+    // The order keeps its address either way; this only pre-fills the next order.
+  }
+}
+
 const LineContactsContext = createContext<LineContactsState>({ contacts: [], loading: false, knownNames: [] })
 
 /** knownNames: LINE names already used in sheet orders, so customers who never messaged the LINE OA can still be found. */
@@ -27,6 +41,11 @@ export function LineContactsProvider({ enabled, knownNames = [], children }: { e
       .finally(() => { if (!cancelled) setLoading(false) })
     return () => { cancelled = true }
   }, [enabled])
+  useEffect(() => {
+    const update = (lineUserId: string, address: OrderAddress) => setContacts((current) => current.map((contact) => contact.lineUserId === lineUserId ? { ...contact, address } : contact))
+    addressListeners.add(update)
+    return () => { addressListeners.delete(update) }
+  }, [])
   const value = useMemo(() => ({ contacts, loading, knownNames }), [contacts, loading, knownNames])
   return <LineContactsContext.Provider value={value}>{children}</LineContactsContext.Provider>
 }

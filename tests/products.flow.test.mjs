@@ -23,6 +23,8 @@ test('products are tagged preorder, ready to ship or both', async () => {
   assert.equal((await handler(new Request(`${origin}/api/products`))).status, 401)
   assert.equal((await call('POST', { product: { name: '', isReady: true } })).status, 400)
   assert.equal((await call('POST', { product: { name: 'Bag', isReady: false, isPreorder: false } })).status, 400)
+  assert.equal((await call('POST', { product: { name: 'Bag', isReady: true } })).status, 400)
+  assert.equal((await call('POST', { product: { name: 'Bag', isReady: true, price: 0 } })).status, 400)
   assert.equal((await call('POST', { product: { name: 'Bag', isPreorder: true } })).status, 400, 'a preorder needs its price')
 
   const created = await call('POST', { product: { name: ' Blue ribbon pouch ', isPreorder: true, isReady: true, preorderPrice: '420', preorderEstCost: '250', price: '450', image: 'data:image/webp;base64,AAAA' } })

@@ -26,6 +26,7 @@ function parseProduct(input, id) {
   const preorderEstCost = cleanNumber(input.preorderEstCost, { nullable: true })
   if (price === undefined || preorderPrice === undefined || preorderEstCost === undefined) return 'Prices and costs must be zero or more.'
   if (isPreorder && preorderPrice === null) return 'A preorder price is required.'
+  if (isReady && price <= 0) return 'A ready-to-ship price is required.'
   const note = typeof input.note === 'string' ? input.note.trim().slice(0, 500) : ''
   return { id, name, image, note, isPreorder, isReady, price, preorderPrice, preorderEstCost }
 }

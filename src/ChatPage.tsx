@@ -11,7 +11,7 @@ import { AddressFields } from './OrderSteps'
 import { imageToDataUrl } from './imageData'
 import { ProductDialog } from './ProductsPage'
 import { useProducts } from './products'
-import { flowOf, orderMoney, parseAddress, stepRank } from './orderFlow'
+import { flowOf, looksLikeAddress, orderMoney, parseAddress, stepRank } from './orderFlow'
 import { ActionSheet } from './ui/ActionSheet'
 import { buildPaymentMessage, buildTrackingMessage } from './customerMessages'
 import { owedOn } from './orderTasks'
@@ -327,8 +327,8 @@ const SLIP_PROBLEMS = ['duplicate', 'invalid', 'wrongReceiver']
 const SLIP_STATUSES = [...SLIP_PROBLEMS, 'unchecked', 'quota', 'retry', 'error']
 const SLIP_REASONS = ['noOrder', 'manyOrders', 'amountMismatch', 'saveFailed']
 
-/** What the bank slip check found, under the customer's photo. */
-function SlipNote({ slip }: { slip: SlipResult }) {
+/** What the bank slip check found, under the customer's photo. `orders` are the ones the payment may belong to. */
+function SlipNote({ slip, orders }: { slip: SlipResult; orders: ChatOrderRef[] }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const amount = slip.amount ? formatBaht(slip.amount) : ''
@@ -344,7 +344,13 @@ function SlipNote({ slip }: { slip: SlipResult }) {
   const label = real ? t(`slip.reason.${SLIP_REASONS.includes(slip.reason ?? '') ? slip.reason : 'saveFailed'}`) : t(`slip.${SLIP_STATUSES.includes(slip.status) ? slip.status : 'error'}`)
   return (
     <div className={`slip-note ${SLIP_PROBLEMS.includes(slip.status) ? 'bad' : 'warn'}`}>
-      <AlertTriangle size={15} aria-hidden="true" /><span><strong>{label}{amount && t('slip.amount', { amount })}</strong>{real && <small>{t('slip.addYourself')}</small>}</span>
+      <AlertTriangle size={15} aria-hidden="true" /><span><strong>{label}{amount && t('slip.amount', { amount })}</strong>{real && <small>{t('slip.addYourself')}</small>}
+        {!SLIP_PROBLEMS.includes(slip.status) && orders.length > 0 && <span className="slip-orders">{orders.slice(0, 4).map(({ sheetId, order }) => (
+          <button type="button" key={`${sheetId}-${order.id}`} onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`, { state: { from: 'chat' } })}>
+            <span>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || t('slip.openOrder')}</span>{t('pay.owes', { amount: formatBaht(owedOn(order)) })}<ChevronRight size={14} aria-hidden="true" />
+          </button>
+        ))}</span>}
+      </span>
     </div>
   )
 }
@@ -490,7 +496,9 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
   const [toast, setToast] = useState('')
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const listRef = useRef<HTMLOListElement>(null)
   const stickToBottom = useRef(true)
+  const lastScrollTop = useRef(0)
   const olderAnchor = useRef<number | null>(null)
 
   const showToast = (text: string) => { setToast(text); window.setTimeout(() => setToast(''), 2500) }
@@ -516,6 +524,9 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
       .filter(({ order }) => order.lineUserId ? order.lineUserId === userId : nameKey !== '' && normalizeLineName(order.lineName) === nameKey)
       .sort((a, b) => b.sortTime - a.sortTime)
   }, [orders, contact.displayName, userId])
+
+  const owingOrders = useMemo(() => customerOrders.filter(({ order }) => owedOn(order) > 0), [customerOrders])
+  const savedAddresses = useMemo(() => new Set(customerOrders.map(({ order }) => flowOf(order).address?.text).filter(Boolean)), [customerOrders])
 
   // Ready-made messages filled in from this customer's orders; each goes into the box to check before sending.
   // Orders matched only by name may belong to someone else, so their money and tracking numbers are left out.
@@ -546,9 +557,24 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
     if (stickToBottom.current) root.scrollTop = root.scrollHeight
   }, [messages])
 
+  // Photos get their height only once loaded, and the keyboard shrinks the list; stay at the newest message through both.
+  useEffect(() => {
+    const root = scrollRef.current
+    const list = listRef.current
+    if (!root || !list || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => { if (stickToBottom.current) root.scrollTop = root.scrollHeight })
+    observer.observe(root)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [])
+
   const onScroll = () => {
     const root = scrollRef.current
-    if (root) stickToBottom.current = root.scrollHeight - root.scrollTop - root.clientHeight < 80
+    if (!root) return
+    // Only scrolling up leaves the newest message; a photo that grows the list must not count as that.
+    if (root.scrollHeight - root.scrollTop - root.clientHeight < 80) stickToBottom.current = true
+    else if (root.scrollTop < lastScrollTop.current) stickToBottom.current = false
+    lastScrollTop.current = root.scrollTop
   }
 
   const requestOlder = () => {
@@ -606,7 +632,7 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
           {error && messages.length === 0 && <div className="sheet-error" role="alert">{t('chat.loadError')} <button type="button" onClick={() => void reload()}>{t('sheet.retry')}</button></div>}
           {!loading && !error && messages.length === 0 && <div className="chat-empty"><MessageCircle size={30} /><p>{t('chat.noMessages')}</p></div>}
 
-          <ol className="chat-message-list">
+          <ol className="chat-message-list" ref={listRef}>
             {messages.map((message, index) => {
               const previous = messages[index - 1]
               const newDay = !previous || !sameDay(new Date(previous.timestamp), new Date(message.timestamp))
@@ -623,7 +649,8 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
                       : <div className={`chat-bubble${media ? ' media' : ''}`}>
                         <MessageBody message={message} onOpenImage={setPreviewImage} />
                       </div>}
-                    {!mine && !message.unsent && slipOf(message) && <SlipNote slip={slipOf(message)!} />}
+                    {!mine && !message.unsent && slipOf(message) && <SlipNote slip={slipOf(message)!} orders={owingOrders} />}
+                    {!mine && !message.unsent && message.type === 'text' && looksLikeAddress(message.text) && !savedAddresses.has(parseAddress(message.text).text) && <button type="button" className="chat-address-chip" onClick={() => setAddressMessage(message)}><MapPin size={15} aria-hidden="true" />{t('address.setFromMessage')}</button>}
                     <div className="chat-message-meta">
                       {message.pending ? <span className="chat-sending"><LoaderCircle size={11} className="animate-spin" />{t('chat.sending')}</span>
                         : <time dateTime={new Date(message.timestamp).toISOString()}>{new Date(message.timestamp).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit' })}</time>}
