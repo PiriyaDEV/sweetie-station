@@ -11,7 +11,7 @@ import { AddressFields } from './OrderSteps'
 import { imageToDataUrl } from './imageData'
 import { ProductDialog } from './ProductsPage'
 import { useProducts } from './products'
-import { flowOf, looksLikeAddress, orderMoney, parseAddress, stepRank } from './orderFlow'
+import { flowOf, latestAddress, looksLikeAddress, orderMoney, parseAddress, stepRank } from './orderFlow'
 import { ActionSheet } from './ui/ActionSheet'
 import { buildPaymentMessage, buildTrackingMessage } from './customerMessages'
 import { owedOn } from './orderTasks'
@@ -316,7 +316,7 @@ function MessageBody({ message, onOpenImage }: { message: ChatMessage; onOpenIma
   return <p className="chat-bubble-text chat-unsent">{t('chat.preview.unknown')}</p>
 }
 
-type SlipResult = { status: string; reason?: string; amount?: number; orderId?: string; sheetId?: string; orderLabel?: string }
+type SlipResult = { status: string; bank?: string; transRef?: string; reason?: string; amount?: number; orderId?: string; sheetId?: string; orderLabel?: string }
 
 function slipOf(message: ChatMessage): SlipResult | null {
   const slip = message.payload?.slip as SlipResult | undefined
@@ -324,7 +324,7 @@ function slipOf(message: ChatMessage): SlipResult | null {
 }
 
 const SLIP_PROBLEMS = ['duplicate', 'invalid', 'wrongReceiver']
-const SLIP_STATUSES = [...SLIP_PROBLEMS, 'unchecked', 'quota', 'retry', 'error']
+const SLIP_STATUSES = [...SLIP_PROBLEMS, 'repeated', 'unchecked', 'quota', 'retry', 'error']
 const SLIP_REASONS = ['noOrder', 'manyOrders', 'amountMismatch', 'saveFailed']
 
 /** What the bank slip check found, under the customer's photo. `orders` are the ones the payment may belong to. */
@@ -341,12 +341,13 @@ function SlipNote({ slip, orders }: { slip: SlipResult; orders: ChatOrderRef[] }
     )
   }
   const real = slip.status === 'valid'
+  const from = slip.bank && slip.transRef ? t('slip.from', { bank: t(`slip.banks.${slip.bank}`, { defaultValue: slip.bank }), ref: slip.transRef }) : ''
   const label = real ? t(`slip.reason.${SLIP_REASONS.includes(slip.reason ?? '') ? slip.reason : 'saveFailed'}`) : t(`slip.${SLIP_STATUSES.includes(slip.status) ? slip.status : 'error'}`)
   return (
     <div className={`slip-note ${SLIP_PROBLEMS.includes(slip.status) ? 'bad' : 'warn'}`}>
-      <AlertTriangle size={15} aria-hidden="true" /><span><strong>{label}{amount && t('slip.amount', { amount })}</strong>{real && <small>{t('slip.addYourself')}</small>}
+      <AlertTriangle size={15} aria-hidden="true" /><span><strong>{label}{amount && t('slip.amount', { amount })}</strong>{real && <small>{t('slip.addYourself')}</small>}{from && <small>{from}</small>}
         {!SLIP_PROBLEMS.includes(slip.status) && orders.length > 0 && <span className="slip-orders">{orders.slice(0, 4).map(({ sheetId, order }) => (
-          <button type="button" key={`${sheetId}-${order.id}`} onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`, { state: { from: 'chat' } })}>
+          <button type="button" key={`${sheetId}-${order.id}`} onClick={() => navigate(`/admin/sheets/${sheetId}/orders/${order.id}`, { state: { from: 'chat', recordPayment: true } })}>
             <span>{order.lines.map((line) => line.itemName).filter(Boolean).join(', ') || t('slip.openOrder')}</span>{t('pay.owes', { amount: formatBaht(owedOn(order)) })}<ChevronRight size={14} aria-hidden="true" />
           </button>
         ))}</span>}
@@ -472,7 +473,8 @@ function CustomerOrdersBanner({ orders }: { orders: ChatOrderRef[] }) {
 export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: {
   userId: string
   orders: ChatOrderRef[]
-  onCreateOrder: (contact: ChatContact) => void
+  /** `address` is the one the customer last typed in this chat, if any. */
+  onCreateOrder: (contact: ChatContact, address: OrderAddress | null) => void
   /** Saves an address taken from a message to the chosen orders and to the customer. */
   onSetAddress: (refs: ChatOrderRef[], address: OrderAddress) => Promise<void>
 }) {
@@ -619,7 +621,7 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
           <ChatAvatar pictureUrl={contact.pictureUrl} className="small" channel="line" />
           <div className="screen-heading"><h1 className="chat-thread-title">{name}</h1></div>
           <div className="screen-header-actions">
-            <button type="button" className="chat-create-order btn btn-primary btn-sm" onClick={() => onCreateOrder(contact)}><ShoppingBag size={15} /><span>{t('chat.createOrder')}</span></button>
+            <button type="button" className="chat-create-order btn btn-primary btn-sm" onClick={() => onCreateOrder(contact, latestAddress(messages))}><ShoppingBag size={15} /><span>{t('chat.createOrder')}</span></button>
           </div>
         </div>
       </header>
@@ -697,7 +699,7 @@ export function ChatThreadPage({ userId, orders, onCreateOrder, onSetAddress }: 
               <button type="button" className="primary" onClick={() => { setAddressMessage(menuMessage); setMenuMessage(null) }}><MapPin size={18} />{t('address.setFromMessage')}</button>
               <button type="button" onClick={() => { void navigator.clipboard?.writeText(menuMessage.text).then(() => showToast(t('steps.copied'))); setMenuMessage(null) }}><Copy size={18} />{t('progress.copy')}</button>
             </>}
-          <button type="button" onClick={() => { setMenuMessage(null); onCreateOrder(contact) }}><ShoppingBag size={18} />{t('chat.createOrder')}</button>
+          <button type="button" onClick={() => { setMenuMessage(null); onCreateOrder(contact, latestAddress(messages)) }}><ShoppingBag size={18} />{t('chat.createOrder')}</button>
         </div>
       </ActionSheet>}
       {preparingProduct && <p className="app-toast app-toast-busy" role="status"><LoaderCircle size={15} className="animate-spin" />{t('createOrder.preparingImage')}</p>}

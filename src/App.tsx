@@ -29,7 +29,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Truck,
-  UserRound,
+  Settings,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -73,6 +73,7 @@ import {
   type SheetOrder,
   type SheetOrderLine,
   type MonthlyExpense,
+  type OrderAddress,
   type OrderFlow,
   type PaymentChannel,
 } from './sheet'
@@ -820,7 +821,7 @@ function HomePage({
       if (sortBy === 'sales-asc') return sheetTotal(a.orders) - sheetTotal(b.orders)
       if (sortBy === 'orders-desc') return b.orders.length - a.orders.length
       if (sortBy === 'name') return sheetTitle(a.sheet, t).localeCompare(sheetTitle(b.sheet, t))
-      return a.index - b.index
+      return b.sheet.year - a.sheet.year || MONTH_INDEX[b.sheet.monthKey] - MONTH_INDEX[a.sheet.monthKey] || a.index - b.index
     })
   const activeFilterCount = [statusFilter !== 'all', sortBy !== 'month'].filter(Boolean).length
 
@@ -855,7 +856,7 @@ function HomePage({
 
   return (
     <section className="app-screen home-screen sheets-home-screen" aria-label={t('screen.home')}>
-      <ScreenHeader actions={<button type="button" className="icon-button" aria-label={t('nav.settings')} onClick={() => navigate('/admin/settings')}><UserRound size={24} /></button>} />
+      <ScreenHeader actions={<button type="button" className="icon-button" aria-label={t('nav.settings')} onClick={() => navigate('/admin/settings')}><Settings size={24} /></button>} />
 
       <div className="screen-surface has-dock">
         <div className="surface-scroll overscroll-y-contain" ref={scrollRootRef}>
@@ -932,8 +933,7 @@ function HomePage({
                 >
                   <span className="product-media sales">
                     <span className={`product-collage count-${Math.max(1, images.length)}`} aria-hidden="true">{images.length > 0 ? images.map((image, index) => <ProductImage key={`${sheet.id}-${index}`} src={image} alt="" />) : <ProductImage alt="" />}</span>
-                    {sheet.id === currentSheetId && <span title={t('sheets.current')}><Sparkle size={26} /></span>}
-                    <span className="product-fab" aria-hidden="true"><ShoppingBag size={19} /></span>
+                    {sheet.id === currentSheetId && <span className="month-now">{t('sheets.thisMonth')}</span>}
                   </span>
                   <span className="product-title display">{sheetTitle(sheet, t)}</span>
                   <span className="product-meta">
@@ -987,7 +987,7 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
         </span>
         <span className="order-card-total">
           <span className="cart-price display">{baht(flow.cancelled ? order.totalSales : orderMoney(order, flow).due, language)}</span>
-          <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {order.profitAmount === null ? '—' : `${order.profitAmount > 0 ? '+' : ''}${baht(order.profitAmount, language)}`}</span>
+          {order.profitAmount !== null && <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {order.profitAmount > 0 ? '+' : ''}{baht(order.profitAmount, language)}</span>}
         </span>
         <span className="cart-badges order-card-badges">
           <StatusBadge type="payment" status={order.paymentStatus} label={owed > 0 ? t('pay.owes', { amount: formatMoney(owed, language) }) : undefined} />
@@ -1006,7 +1006,7 @@ function OrderListRow({ order, sheet, compact = false }: { order: SheetOrder; sh
             <button type="button" className="order-item-text" onClick={openOrder}>
               <strong>{itemName}</strong>
               <small>{t('detail.quantity', { count: line.quantity, unit: line.quantity === 1 ? t('detail.piece') : t('detail.pieces') })}</small>
-              <small className="order-item-profit">{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${unitProfit > 0 ? '+' : ''}${baht(unitProfit, language)}`}</small>
+              {unitProfit !== null && <small className={`order-item-profit${unitProfit < 0 ? ' negative-text' : ''}`}>{t('detail.itemProfitPerUnit')} {unitProfit > 0 ? '+' : ''}{baht(unitProfit, language)}</small>}
             </button>
             <button type="button" className="order-item-price" onClick={openOrder}>{baht(line.salePrice, language)}</button>
           </li>
@@ -1104,6 +1104,7 @@ function CreateOrderDialog({
   imageChoices,
   initialOrder,
   prefill,
+  chatAddress,
   sheetOptions,
   onSheetChange,
   reviewExtra,
@@ -1117,6 +1118,8 @@ function CreateOrderDialog({
   initialOrder?: SheetOrder
   /** Starting values for a new order, such as the customer of a chat. */
   prefill?: Partial<Pick<OrderDraft, 'lineName' | 'lineUserId' | 'customerName'>>
+  /** Address found in the chat; used when the customer has no saved one. */
+  chatAddress?: OrderAddress | null
   /** When given, the admin can choose which sheet the new order goes to. */
   sheetOptions?: SheetDefinition[]
   onSheetChange?: (sheetId: string) => void
@@ -1162,8 +1165,9 @@ function CreateOrderDialog({
   const amountPaid = draft.flow.payments.reduce((sum, payment) => sum + payment.amount, 0) + (Number(draft.firstPayment) || 0)
   const orderDepositDue = Math.max(0, netSales + shipFee - amountPaid)
   const updateFlow = (change: Partial<OrderFlow>) => setDraft((current) => ({ ...current, flow: { ...current.flow, ...change } }))
-  const contactAddress = contacts.find((contact) => contact.lineUserId && contact.lineUserId === draft.lineUserId)?.address
-  // A new order starts with the customer's last delivery address.
+  const savedAddress = contacts.find((contact) => contact.lineUserId && contact.lineUserId === draft.lineUserId)?.address
+  const contactAddress = savedAddress?.text ? savedAddress : chatAddress
+  // A new order starts with the customer's last delivery address, or the one they typed in the chat.
   useEffect(() => {
     if (isCreate && contactAddress?.text) setDraft((current) => current.flow.address ? current : { ...current, flow: { ...current.flow, address: contactAddress } })
   }, [contactAddress, isCreate])
@@ -1474,7 +1478,7 @@ function CreateOrderDialog({
           <section className="campaign-form-card order-money-form">
             <label className="campaign-discount-field">
               <span className="field-label">{t('pay.discount')}</span>
-              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => updateField('campaignDiscount', value)} /><span className="campaign-currency">฿</span></span>
+              <span className="campaign-discount-control"><NumericInput className="input input-bordered campaign-discount-input" minValue={0} maxValue={grossSales} value={draft.campaignDiscount} onValueChange={(value) => updateField('campaignDiscount', value)} /></span>
             </label>
             <div className="form-grid two-columns">
               <label><span className="field-label">{t('pay.depositRequired')}</span><NumericInput minValue={0} value={draft.flow.depositRequired ? String(draft.flow.depositRequired) : ''} onValueChange={(value) => updateFlow({ depositRequired: Number(value) || 0 })} placeholder={t('orderForm.noDeposit')} /></label>
@@ -1718,7 +1722,7 @@ function SheetOrdersPage({
         onBack={cameFromHome ? () => navigate(-1) : undefined}
         backLabel={t('nav.backToSheets')}
         actions={<>
-          <button type="button" className={`icon-button${searchOpen ? ' is-active' : ''}`} aria-label={t(searchOpen ? 'orders.closeSearch' : 'orders.search')} aria-expanded={searchOpen} aria-controls="order-search-field" onClick={() => setSearchOpen((open) => !open)}>
+          <button type="button" className={`icon-button${searchOpen ? ' is-active' : ''}`} aria-label={t(searchOpen ? 'orders.closeSearch' : 'orders.search')} aria-expanded={searchOpen} aria-controls="order-search-field" onClick={() => { if (searchOpen) updateQuery(''); setSearchOpen(!searchOpen) }}>
             {searchOpen ? <X size={24} /> : <Search size={24} />}
           </button>
           <button type="button" className="icon-button" aria-label={exportingReport ? t('backup.preparing') : t('backup.exportMonthly')} onClick={() => onExportMonthlyReport(sheet.id)} disabled={exportingReport}>{exportingReport ? <LoaderCircle size={22} className="animate-spin" /> : <Download size={23} />}</button>
@@ -1739,10 +1743,11 @@ function SheetOrdersPage({
           {loading && !sheetData ? <div className="stat-strip" aria-busy="true" aria-label={t('sheet.loading')}>{Array.from({ length: 3 }, (_, index) => <SkeletonLine className="h-[68px] w-full rounded-[20px]" key={index} />)}</div> : <div className="stat-strip">
             <div className="stat-tile accent"><span>{t('orders.statSales')}</span><strong>{baht(sheetTotal(orders), language)}</strong></div>
             <>
-              <div className={`stat-tile${profitReady ? (totalProfit.amount! < 0 ? ' bad' : ' good') : ''}`}><span>{t('orders.statProfit')}</span><strong>{profitReady ? <>{baht(totalProfit.amount!, language)}</> : '—'}</strong>{profitNote && <em>{profitNote}</em>}</div>
+              <div className={`stat-tile${profitReady ? (totalProfit.amount! < 0 ? ' bad' : ' good') : ''}`}><span>{t('orders.statProfit')}</span><strong>{profitReady ? <>{baht(totalProfit.amount!, language)}</> : '—'}</strong></div>
               <button type="button" className="stat-tile" onClick={() => setExpensesOpen(true)}><Pencil size={13} /><span>{t('expenses.open')}</span><strong>{baht(expenseTotal, language)}</strong></button>
             </>
           </div>}
+          {profitNote && orders.length > 0 && <p className="stat-note">{t('orders.statProfit')}: {profitNote}</p>}
 
           <div className="orders-toolbar">
             <div className="pill-row" role="group" aria-label={t('filters.status')}>
@@ -1786,7 +1791,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   const location = useLocation()
   const { orderId } = useParams()
   // Opened from a list or a chat: go back there as it was. Opened from a link or notification: go to the month's list.
-  const cameFrom = (location.state as { from?: string } | null)?.from
+  const { from: cameFrom, recordPayment } = (location.state as { from?: string; recordPayment?: boolean } | null) ?? {}
   const goBack = () => { if (cameFrom) navigate(-1); else navigate(`/admin/sheets/${sheet.id}`) }
   const backLabel = t(cameFrom === 'chat' ? 'nav.backToChat' : 'nav.backToOrders')
   const language = i18n.resolvedLanguage ?? 'en'
@@ -1803,7 +1808,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
   const needsOrderPage = !order && Boolean(sheetData?.hasMore) && !sheetData?.loadingMore && !sheetData?.loadMoreError
   useEffect(() => { if (needsOrderPage) onLoadMoreData(sheet.id) }, [needsOrderPage, onLoadMoreData, sheet.id])
   if (loading && !sheetData) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loading')}><ScreenHeader /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /><SkeletonLine className="h-40 w-full rounded-2xl" /></div></div></section>
-  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader title={t('details.title')} onBack={goBack} backLabel={backLabel} /><div className="detail-scroll"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
+  if (sheetData?.error) return <section className="app-screen detail-screen"><ScreenHeader title={t('details.title')} onBack={goBack} backLabel={backLabel} /><div className="detail-scroll p-5"><div className="sheet-error" role="alert">{t('sheet.error')} <button type="button" onClick={onRefresh}>{t('sheet.retry')}</button></div></div></section>
   if (!order && sheetData?.hasMore) return <section className="app-screen detail-screen" aria-busy="true" aria-label={t('sheet.loadingMoreData')}><ScreenHeader title={t('details.title')} onBack={goBack} backLabel={backLabel} /><div className="detail-scroll p-5"><SkeletonLine className="mb-5 h-36 w-full rounded-3xl" /><div className="grid gap-3"><SkeletonLine className="h-16 w-full rounded-2xl" /><SkeletonLine className="h-24 w-full rounded-2xl" /></div>{sheetData.loadMoreError && <div className="sheet-error" role="alert">{t('sheet.loadMoreError')} <button type="button" onClick={() => onLoadMoreData(sheet.id)}>{t('sheet.retry')}</button></div>}</div></section>
   if (!order) return <Navigate to={`/admin/sheets/${sheet.id}`} replace />
 
@@ -1855,7 +1860,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
             <strong className="display">{baht(cancelled ? order.totalSales : money.due, language)}</strong>
             {!cancelled && <span className={money.outstanding > 0 ? 'owes' : 'clear'}>{money.outstanding > 0 ? t('pay.owes', { amount: formatMoney(money.outstanding, language) }) : t('pay.clear')}</span>}
           </p>
-          <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {orderProfit.amount === null ? roughProfit === null ? '—' : `≈ ${baht(roughProfit, language)}` : baht(orderProfit.amount, language)}{order.profitPercent !== null && ` · ${formatProfitPercent(order.profitPercent, language)}`}</span>
+          {(orderProfit.amount !== null || roughProfit !== null) && <span className={`profit-chip${profitTone}`}>{t('orders.profit')} {orderProfit.amount === null ? roughProfit === null ? '—' : `≈ ${baht(roughProfit, language)}` : baht(orderProfit.amount, language)}{order.profitPercent !== null && ` · ${formatProfitPercent(order.profitPercent, language)}`}</span>}
           <CustomerActions order={order} sheet={messageSheet} onSheet={setMessageSheet} onNotice={showEditNotice} />
         </div>
 
@@ -1881,7 +1886,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
                     <span className="cart-price display">{line.salePrice ? `${baht(line.salePrice, language)}` : '—'}</span>
                     <span className="status-badge quantity">× {line.quantity}</span>
                   </span>
-                  <span className={`profit-chip${unitProfit === null ? ' unavailable' : unitProfit < 0 ? ' negative' : ''}`}>{t('detail.itemProfitPerUnit')} {unitProfit === null ? '—' : `${baht(unitProfit, language)}`}</span>
+                  {unitProfit !== null && <span className={`profit-chip${unitProfit < 0 ? ' negative' : ''}`}>{t('detail.itemProfitPerUnit')} {baht(unitProfit, language)}</span>}
                   {line.costRMB != null && <span className="cart-sub">{t('createOrder.costRMB')}: {formatMoney(line.costRMB, language)} CNY{line.costTHB != null && ` · ${baht(line.costTHB, language)}`}</span>}
                   {line.attributes.length > 0 && <div className="item-attributes">{line.attributes.slice(0, 3).map((attribute) => <span key={`${attribute.key}-${attribute.value}`}>{fieldLabel(attribute.key, t)}: {attribute.value}</span>)}</div>}
                 </div>
@@ -1893,7 +1898,7 @@ function OrderDetailsPage({ sheet, sheetData, loading, onRefresh, onSaveOrder, o
 
         <div className="order-work">
           {order.trackingNo?.trim() && <ParcelStatus key={order.trackingNo} trackingNo={order.trackingNo.trim()} />}
-          <OrderSteps key={`${order.id}-${order.updatedAt ?? 0}`} order={order} exchangeRate={exchangeRate} saving={savingStatus} onSave={persist} onSaveContactAddress={order.lineUserId ? (address) => void saveContactAddress(order.lineUserId!, address) : undefined} onSendTracking={order.lineUserId && order.trackingNo?.trim() ? () => setMessageSheet('tracking') : undefined} dock={dock} />
+          <OrderSteps key={`${order.id}-${order.updatedAt ?? 0}`} order={order} startWithPayment={recordPayment && flowOf(order).payments.length === 0} exchangeRate={exchangeRate} saving={savingStatus} onSave={persist} onSaveContactAddress={order.lineUserId ? (address) => void saveContactAddress(order.lineUserId!, address) : undefined} onSendTracking={order.lineUserId && order.trackingNo?.trim() ? () => setMessageSheet('tracking') : undefined} dock={dock} />
         </div>
 
         <section className="detail-section order-summary">
@@ -2007,9 +2012,9 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
     .flatMap((line) => line.profitAmount == null ? [] : [line.profitAmount])
   const averageProfit = recordedProfits.length ? recordedProfits.reduce((sum, value) => sum + value, 0) / recordedProfits.length : null
   const sortedSalesSheets = [...salesSheets].sort((a, b) => {
-    if (monthlySort === 'sales-asc') return sheetTotal(dataBySheet[a.id]?.orders ?? []) - sheetTotal(dataBySheet[b.id]?.orders ?? [])
+    if (monthlySort === 'sales-asc') return sheetTotal(filteredOrdersForSheet(a)) - sheetTotal(filteredOrdersForSheet(b))
     if (monthlySort === 'month') return salesSheets.indexOf(a) - salesSheets.indexOf(b)
-    return sheetTotal(dataBySheet[b.id]?.orders ?? []) - sheetTotal(dataBySheet[a.id]?.orders ?? [])
+    return sheetTotal(filteredOrdersForSheet(b)) - sheetTotal(filteredOrdersForSheet(a))
   })
   const maximum = Math.max(1, ...salesSheets.map((sheet) => sheetTotal(filteredOrdersForSheet(sheet))))
   const monthlyChartData = salesSheets.map((sheet) => {
@@ -2063,20 +2068,19 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
           {salesSheets.map((sheet) => <option key={sheet.id} value={sheet.id}>{sheetTitleWithYear(sheet, t)}</option>)}
         </Dropdown>
         <div className="pill-row mb-4" role="group" aria-label={t('filters.status')}>
-          {ORDER_FILTERS.map((filter) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{currentOrders.filter((order) => orderMatchesStatus(order, filter)).length}</span></button>)}
+          {ORDER_FILTERS.map((filter) => ({ filter, count: currentOrders.filter((order) => orderMatchesStatus(order, filter)).length })).filter(({ filter, count }) => count > 0 || filter === 'all' || filter === statusFilter).map(({ filter, count }) => <button type="button" className="pill" key={filter} aria-pressed={statusFilter === filter} onClick={() => setStatusFilter(filter)}><StatusFilterIcon filter={filter} />{statusFilterLabel(filter, t)}<span className="pill-count">{count}</span></button>)}
         </div>
         {loading || analyticsDataLoading ? <div className="metric-grid" aria-busy="true" aria-label={t('sheet.loading')}>
           {Array.from({ length: 4 }, (_, index) => <div className="grid min-h-[96px] content-center gap-3 rounded-3xl bg-mist p-4" key={index} aria-hidden="true"><SkeletonLine className="h-3 w-2/5" /><SkeletonLine className="h-6 w-3/4" /><SkeletonLine className="h-2.5 w-1/2" /></div>)}
         </div> : <>
           <div className="metric-grid">
-            <article className="metric-card featured"><Sparkle size={26} /><span>{statusFilter === 'all' ? t('analytics.selectedMonthSales') : t('analytics.filteredSales')}</span><strong>{baht(sheetTotal(scopedOrders), language)}</strong></article>
+            <article className="metric-card featured"><Sparkle size={26} /><span>{statusFilter === 'all' ? t('analytics.selectedMonthSales') : t('analytics.filteredSales')}</span><strong>{baht(sheetTotal(scopedOrders), language)}</strong><em>{t('sheets.orderCount', { count: scopedOrders.length })}</em></article>
             <article className="metric-card"><span>{t('analytics.totalProfit')}</span><strong className={scopedProfit.amount === null ? 'profit-unavailable' : scopedProfit.amount < 0 ? 'negative-text' : 'positive-text'}>{scopedProfit.amount === null ? '—' : <>{baht(scopedProfit.amount, language)}</>}</strong><em>{scopedProfit.amount === null ? t('analytics.noPeriodProfit') : scopedProfit.knownLines < scopedProfit.totalLines ? t('analytics.profitCoverage', { known: scopedProfit.knownLines, total: scopedProfit.totalLines }) : statusFilter === 'all' ? t('analytics.currentScopeProfit') : t('analytics.filteredScopeProfit')}</em></article>
             <article className={`metric-card trend-card${currentSalesChange === null ? ' unavailable' : currentSalesChange < 0 ? ' negative' : ' positive'}`}>
               <span>{t('analytics.monthlyChange')}</span>
               <strong>{formatSignedPercent(currentSalesChange, language)}</strong>
               <em>{previousSalesSheet && currentSalesChange !== null ? t('analytics.changeContext', { month: sheetTitle(previousSalesSheet, t) }) : t('analytics.noComparison')}</em>
             </article>
-            <article className="metric-card"><span>{t('analytics.orders')}</span><strong>{scopedOrders.length}</strong></article>
           </div>
           <details className="analytics-more-metrics">
             <summary>{t('analytics.moreMetrics')}</summary>
@@ -2089,7 +2093,6 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
               <article className="metric-card"><span>{t('analytics.averageSales')}</span><strong>{baht(averageSales, language)}</strong><em>{t('analytics.averageMonths', { count: populatedSalesSheets.length })}</em></article>
               <article className="metric-card"><span>{t('analytics.averageProfit')}</span><strong>{averageProfit === null ? '—' : <>{baht(averageProfit, language)}</>}</strong><em>{averageProfit === null ? t('analytics.noProfitData') : t('analytics.profitSample', { count: recordedProfits.length })}</em></article>
               <article className="metric-card"><span>{t('analytics.items')}</span><strong>{scopedOrders.reduce((sum, order) => sum + order.quantity, 0)}</strong></article>
-              <article className="metric-card"><span>{t('analytics.shipped')}</span><strong>{shipped}</strong></article>
             </div>
           </details>
         </>}
@@ -2109,7 +2112,7 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
                       <span className="cart-sub">{t('analytics.unitsSold', { count: item.quantity })}</span>
                       <span className="cart-price-row">
                         <span className="cart-price display">{baht(item.sales, language)}</span>
-                        <span className={`profit-chip${item.knownProfitLines === 0 ? ' unavailable' : ''}`}>{t(item.knownProfitLines > 0 && item.knownProfitLines < item.lineCount ? 'analytics.partialItemProfit' : 'analytics.itemProfit')} {item.knownProfitLines === 0 ? '—' : `${baht(item.profit, language)}`}</span>
+                        {item.knownProfitLines > 0 && <span className="profit-chip">{t(item.knownProfitLines < item.lineCount ? 'analytics.partialItemProfit' : 'analytics.itemProfit')} {baht(item.profit, language)}</span>}
                       </span>
                     </div>
                   </li>
@@ -2156,8 +2159,9 @@ function AnalyticsPage({ dataBySheet, monthlyExpensesBySheet, sheets, loading, a
               : undefined
             const change = dataBySheet[sheet.id] && !dataBySheet[sheet.id].error && !isFutureMonth ? getPercentChange(currentAmountForChange, previousAmountForChange) : null
             const width = Math.max(amount > 0 ? 5 : 0, Math.round((amount / maximum) * 100))
-            return <button type="button" className="monthly-bar-row" key={sheet.id} onClick={() => navigate(`/admin/sheets/${sheet.id}`)}><span className="monthly-bar-month">{sheetTitle(sheet, t)}<small className={change === null ? 'trend-unavailable' : change < 0 ? 'negative-text' : 'positive-text'}>{change === null ? '—' : `${formatSignedPercent(change, language)}${isThisMonth ? ' MTD' : ' MoM'}`}</small></span><span className="monthly-bar"><i style={{ width: `${width}%` }} /></span><strong>{baht(amount, language)}</strong></button>
+            return <button type="button" className="monthly-bar-row" key={sheet.id} onClick={() => navigate(`/admin/sheets/${sheet.id}`)}><span className="monthly-bar-month">{sheetTitle(sheet, t)}<small className={change === null ? 'trend-unavailable' : change < 0 ? 'negative-text' : 'positive-text'}>{change === null ? '—' : `${formatSignedPercent(change, language)}`}</small></span><span className="monthly-bar"><i style={{ width: `${width}%` }} /></span><strong>{baht(amount, language)}</strong></button>
           })}
+          <p className="chart-data-note">{t('analytics.changeNote')}</p>
         </section>
       </div>
       </div>
@@ -2446,18 +2450,18 @@ function App() {
             const page = await fetchSheetOrdersPage(sheet, current.nextOffset ?? 0, current.parserState)
             current = {
               ...current,
-              orders: [...current.orders, ...page.orders],
+              orders: [...new Map([...current.orders, ...page.orders].map((order) => [order.id, order])).values()],
               hasMore: page.hasMore,
               nextOffset: page.nextOffset ?? undefined,
               parserState: page.parserState,
               loadingMore: false,
               loadMoreError: undefined,
             }
-            setDataBySheet((previous) => ({ ...previous, [sheet.id]: current! }))
+            setDataBySheet((previous) => ({ ...previous, [sheet.id]: { ...current!, orders: [...new Map([...current!.orders, ...(previous[sheet.id]?.orders ?? [])].map((order) => [order.id, order])).values()] } }))
           } catch (cause) {
             const message = cause instanceof Error ? cause.message : 'Could not load more orders.'
             current = { ...current, loadingMore: false, loadMoreError: message }
-            setDataBySheet((previous) => ({ ...previous, [sheet.id]: current! }))
+            setDataBySheet((previous) => ({ ...previous, [sheet.id]: { ...current!, orders: [...new Map([...current!.orders, ...(previous[sheet.id]?.orders ?? [])].map((order) => [order.id, order])).values()] } }))
           } finally {
             activePageLoadsRef.current.delete(sheet.id)
           }
@@ -2515,6 +2519,8 @@ function App() {
   const getCompleteOrdersForSheet = useCallback(async (sheetId: string) => {
     const sheet = allSheets.find((item) => item.id === sheetId)
     if (!sheet) return []
+    // This month's sheet may not exist in the database yet.
+    if (!sheet.gid) return localOrdersBySheet[sheetId] ?? []
     const remoteOrders = await fetchSheetOrders(sheet)
     return mergeOrderOverrides(remoteOrders, localOrdersBySheet[sheetId] ?? [])
   }, [allSheets, localOrdersBySheet])
@@ -2582,7 +2588,7 @@ function App() {
         ...expenses.map((expense) => [t(`expenses.${expense.category}`), expense.description, expense.amount]),
       ]
       const csv = `\uFEFF${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}`
-      downloadFile(`sweetie-${sheet.id}-monthly-report-${getCurrentDate().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8')
+      downloadFile(`sweetie-${sheet.id}-monthly-report-${formatDateInputValue(getCurrentDate())}.csv`, csv, 'text/csv;charset=utf-8')
       setExportMessage(t('backup.reportSuccess'))
     } catch {
       setExportMessage(t('backup.reportError'))
@@ -2597,7 +2603,7 @@ function App() {
     setBackupMessage('')
     try {
       const remoteOrdersBySheet: Record<string, SheetOrder[]> = {}
-      const remoteSheets = allSheets.filter((sheet) => !sheet.customName)
+      const remoteSheets = allSheets.filter((sheet) => sheet.gid)
       let nextIndex = 0
       const worker = async () => {
         while (nextIndex < remoteSheets.length) {
@@ -2619,7 +2625,7 @@ function App() {
         monthlyExpensesBySheet,
         monthlyExpenseRevisionsBySheet,
       }
-      downloadFile(`sweetie-station-backup-${getCurrentDate().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json;charset=utf-8')
+      downloadFile(`sweetie-station-backup-${formatDateInputValue(getCurrentDate())}.json`, JSON.stringify(backup, null, 2), 'application/json;charset=utf-8')
       setBackupMessage(t('backup.success'))
     } catch {
       setBackupMessage(t('backup.error'))
@@ -2854,7 +2860,8 @@ function App() {
       method: isUpdate ? 'PUT' : 'POST',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ gid: targetSheet.gid, order }),
+      // Lets the server keep a slip payment that arrived while this order was open here.
+      body: JSON.stringify({ gid: targetSheet.gid, order, ...(isUpdate && originalOrder ? { knownPaymentIds: flowOf(originalOrder).payments.map((payment) => payment.id) } : {}) }),
     })
     const result = await response.json().catch(() => ({})) as { error?: string; code?: string; products?: { name: string; stock: number }[]; orderId?: string; rowNumbers?: number[]; order?: SheetOrder }
     if (result.code === 'ready_cost_required') throw new Error(i18n.t('fulfillment.readyHint'))
@@ -3028,6 +3035,7 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, e
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [orderContact, setOrderContact] = useState<ChatContact | null>(null)
+  const [chatAddress, setChatAddress] = useState<OrderAddress | null>(null)
   const [sheetId, setSheetId] = useState('')
   const [sendSummary, setSendSummary] = useState(false)
   const [notice, setNotice] = useState('')
@@ -3037,7 +3045,8 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, e
   const orders = useMemo<ChatOrderRef[]>(() => sheets.flatMap((item) => (dataBySheet[item.id]?.orders ?? []).map((order) => ({ sheetId: item.id, sheetLabel: sheetTitle(item, t), order, sortTime: getOrderSortTimestamp(order, item) }))), [dataBySheet, sheets, t])
   const imageChoices = useMemo(() => getImageChoices(dataBySheet[sheet.id]?.orders ?? EMPTY_ORDERS, t), [dataBySheet, sheet.id, t])
 
-  const openCreate = (contact: ChatContact) => {
+  const openCreate = (contact: ChatContact, address: OrderAddress | null) => {
+    setChatAddress(address)
     setSendSummary(false)
     setSheetId('')
     setOrderContact(contact)
@@ -3067,6 +3076,7 @@ function ChatThreadRoute({ dataBySheet, sheets, onCreateOrder, onPersistOrder, e
       sheetOptions={orderSheets}
       onSheetChange={setSheetId}
       imageChoices={imageChoices}
+      chatAddress={chatAddress}
       prefill={{ lineName: orderContact.displayName, lineUserId: orderContact.lineUserId, customerName: orderContact.displayName }}
       reviewExtra={<label className="campaign-toggle chat-summary-toggle"><input type="checkbox" checked={sendSummary} onChange={(event) => setSendSummary(event.target.checked)} />{t('chat.sendSummary')}</label>}
       defaultExchangeRate={exchangeRate}

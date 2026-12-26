@@ -81,6 +81,17 @@ export function sanitizeFlow(input) {
   return flow
 }
 
+/**
+ * Keeps payments that reached the stored order after the admin's page loaded it, e.g. from a bank slip.
+ * `knownPaymentIds` are the payments that page had; without it the given flow is used as it is.
+ */
+export function keepUnseenPayments(storedFlow, flow, knownPaymentIds) {
+  if (!flow || !Array.isArray(knownPaymentIds)) return flow
+  const seen = new Set([...knownPaymentIds, ...flow.payments.map((payment) => payment.id)])
+  const unseen = (storedFlow?.payments ?? []).filter((payment) => !seen.has(payment.id))
+  return unseen.length ? { ...flow, payments: [...flow.payments, ...unseen] } : flow
+}
+
 export function stepRank(step) {
   return Math.max(0, FLOW_STEPS.indexOf(step))
 }

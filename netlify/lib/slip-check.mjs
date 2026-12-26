@@ -1,5 +1,5 @@
 import { fetchLineContent } from './line.mjs'
-import { findSlipQr, matchSlipToOrder, verifySlipWithSlipOk } from './slip.mjs'
+import { findSlipQr, matchSlipToOrder, readSlipQr, verifySlipWithSlipOk } from './slip.mjs'
 import { claimSlip, listOpenFlowOrdersForCustomer, setLineMessageSlip, upsertOrder } from './database.mjs'
 import { sanitizeFlow } from './order-flow.mjs'
 import { notifyAdmins } from './push.mjs'
@@ -21,16 +21,21 @@ function orderLabel(order) {
  * open order's balance (or deposit), the payment is added to that order. The result is stored on the message.
  * Returns the stored result, or null when the image is not a slip. Never throws.
  */
-export async function checkSlipMessage(message, { accessToken, env = process.env, fetchImpl = fetch, readImage } = {}) {
+export async function checkSlipMessage(message, { accessToken, env = process.env, fetchImpl = fetch, readImage, readQr = findSlipQr } = {}) {
   if (message?.sender !== 'customer' || message.type !== 'image') return null
   try {
     const bytes = readImage ? await readImage(message) : await downloadImage(message.messageId, accessToken, fetchImpl)
     if (!bytes) return null
-    const qr = findSlipQr(bytes)
+    const qr = readQr(bytes)
     if (!qr) return null
 
     const config = slipOkConfig(env)
-    if (!config) return save(message, { status: 'unchecked' })
+    const read = readSlipQr(qr)
+    // SlipOK checks bank slips only. Without a check, the reference number still shows a slip that was sent before.
+    if (!config || read?.source === 'truemoney') {
+      const isNew = !read || await claimSlip({ transRef: `seen:${read.bank}:${read.transRef}`, messageId: message.messageId, lineUserId: message.lineUserId, amount: 0 })
+      return save(message, { status: isNew ? 'unchecked' : 'repeated', ...(read ? { bank: read.bank, transRef: read.transRef } : {}) })
+    }
 
     const verified = await verifySlipWithSlipOk(qr, config, fetchImpl)
     const slip = verified.slip

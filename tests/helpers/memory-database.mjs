@@ -1,5 +1,5 @@
 import { InsufficientStockError, lotDemands, OrderCancelledError, restockLotsFor } from '../../netlify/lib/database.mjs'
-import { allocateFifo, settleOrder, stepRank } from '../../netlify/lib/order-flow.mjs'
+import { allocateFifo, keepUnseenPayments, settleOrder, stepRank } from '../../netlify/lib/order-flow.mjs'
 
 export function createMemoryDatabaseAdapter() {
   const state = { snapshot: null, sheets: new Map(), orders: new Map(), contacts: new Map(), messages: new Map(), reads: new Map(), pushSubscriptions: new Map(), vapidKeys: null, products: new Map(), lots: new Map(), moves: [], slips: new Map(), parcels: new Map(), socialSettings: new Map(), xThreads: new Map(), instagramPosts: new Map(), instagramPhotos: new Map() }
@@ -24,12 +24,12 @@ export function createMemoryDatabaseAdapter() {
       const hasMore = offset + orders.length < all.length
       return { orders, hasMore, nextOffset: hasMore ? offset + orders.length : null }
     },
-    async upsertOrder(sheetId, order) {
+    async upsertOrder(sheetId, order, _isUpdate, knownPaymentIds) {
       let id = order.id || `memory-${state.orders.size + 1}`
       const key = `${sheetId}:${id}`
       const existing = state.orders.get(key)
       if (existing?.flow?.cancelled) throw new OrderCancelledError()
-      const flow = order.flow ? { ...order.flow, ...(existing?.flow?.legacyStock ? { legacyStock: true } : {}) } : null
+      const flow = order.flow ? { ...keepUnseenPayments(existing?.flow, order.flow, knownPaymentIds), ...(existing?.flow?.legacyStock ? { legacyStock: true } : {}) } : null
       const nextRow = existing?.sheetRow || Math.max(1, ...[...state.orders.values()].map((item) => item.sheetRow || 0)) + 1
       // Same rule as the real database: give this order's units back, then take them again oldest lot first.
       const lots = structuredClone([...state.lots.values()])

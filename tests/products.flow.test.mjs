@@ -166,3 +166,22 @@ test('an order keeps the account paid into, the postage the shop paid, a note an
   assert.equal(plain.order.profitAmount, 590)
   assert.equal((await saveOrder('POST', { ...base, flow: flow({ postCost: -1 }) })).status, 400)
 })
+
+test('saving an order that was open while a slip arrived keeps the slip payment', async () => {
+  const send = (order, knownPaymentIds) => ordersHandler(new Request(`${origin}/api/orders`, { method: 'PUT', headers: { cookie, origin, 'content-type': 'application/json' }, body: JSON.stringify({ gid: 'dec', order, knownPaymentIds }) })).then((response) => response.json())
+  const payment = (id, amount) => ({ id, amount, at: 1, note: '', channel: '' })
+  const base = { id: 'slip-race', lineName: 'Test', customerName: '', exchangeRate: 5, lines: [{ itemName: 'Item', quantity: 1, salePrice: 500, fulfillment: 'preorder' }] }
+  const flow = (payments, step = 'ordered') => ({ v: 2, step, payments, shipMethod: 'registered', shipFee: 0 })
+  await send({ ...base, flow: flow([payment('p1', 100), payment('slip-1', 400)]) }, [])
+
+  // The admin's page only knew p1, then moved the order on a step.
+  const kept = await send({ ...base, flow: flow([payment('p1', 100)], 'purchased') }, ['p1'])
+  assert.deepEqual(kept.order.flow.payments.map((item) => item.id), ['p1', 'slip-1'])
+  assert.equal(kept.order.flow.step, 'purchased')
+  assert.equal(kept.order.depositTotal, 0)
+
+  // Deleting a payment the page did know still works.
+  const removed = await send({ ...base, flow: flow([payment('p1', 100)], 'purchased') }, ['p1', 'slip-1'])
+  assert.deepEqual(removed.order.flow.payments.map((item) => item.id), ['p1'])
+  assert.equal(removed.order.depositTotal, 400)
+})
