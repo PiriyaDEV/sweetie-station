@@ -184,6 +184,17 @@ export function looksLikeAddress(message: string) {
   return Boolean(phone) && text.length >= 15 && /(?<!\d)[1-9]\d{4}(?!\d)/.test(text)
 }
 
+/** The newest customer message that reads as a full address, as an address; null when there is none. */
+export function latestAddress(messages: { sender: string; type: string; text: string; unsent?: boolean }[]) {
+  const message = messages.findLast((item) => item.sender === 'customer' && item.type === 'text' && !item.unsent && looksLikeAddress(item.text))
+  return message ? parseAddress(message.text) : null
+}
+
+/** One piece and no gift wrap: there is nothing to tick off, so packing takes a single tap. */
+export function packsInOneTap(order: SheetOrder, flow = flowOf(order)) {
+  return order.lines.length === 1 && order.lines[0].quantity === 1 && !flow.giftWrap
+}
+
 export function newPaymentId() {
   return `pay-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
 }

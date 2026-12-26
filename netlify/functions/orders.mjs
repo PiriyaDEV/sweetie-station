@@ -41,9 +41,10 @@ export default async function handler(request) {
   const flow = sanitizeFlow(body.order.flow)
   if (typeof flow === 'string') return jsonResponse(400, { error: flow, code: 'invalid_flow' }, headers)
   body.order.flow = flow
+  const knownPaymentIds = Array.isArray(body.knownPaymentIds) ? body.knownPaymentIds.filter((id) => typeof id === 'string').slice(0, 50) : undefined
 
   try {
-    const result = await upsertOrder(body.gid, body.order, request.method === 'PUT')
+    const result = await upsertOrder(body.gid, body.order, request.method === 'PUT', knownPaymentIds)
     return jsonResponse(request.method === 'POST' ? 201 : 200, { ok: true, ...result }, headers)
   } catch (error) {
     if (error instanceof OrderCancelledError) return jsonResponse(409, { error: error.message, code: 'order_cancelled' }, headers)

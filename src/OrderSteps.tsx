@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next'
 import type { OrderAddress, OrderFlow, PaymentChannel, SheetOrder, ShipMethod } from './sheet'
 import { Dropdown } from './ui/Dropdown'
 import { confirmDelete } from './ui/confirm'
-import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, foldedSteps as foldedStepsOf, hasPreorder, newPaymentId, orderMoney, PAYMENT_CHANNELS, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
+import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, foldedSteps as foldedStepsOf, hasPreorder, newPaymentId, orderMoney, packsInOneTap, PAYMENT_CHANNELS, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
 import { cleanTrackingNo, trackingProblem } from './customerMessages'
 
 function formatBaht(value: number, language: string) {
@@ -76,8 +76,10 @@ export function ShipMethodPicker({ method, fee, onChange }: { method: ShipMethod
   )
 }
 
-export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress, onSendTracking, dock }: {
+export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress, onSendTracking, dock, startWithPayment = false }: {
   order: SheetOrder
+  /** Opens the payment form at once, for an order opened from a customer's slip. */
+  startWithPayment?: boolean
   exchangeRate: number
   saving: boolean
   onSave: (next: SheetOrder) => Promise<boolean>
@@ -94,8 +96,9 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   const steps = stepsFor(order, flow)
   const current = currentStep(order, flow)
   const preorder = hasPreorder(order)
-  const [open, setOpen] = useState<StepKey | 'address' | 'extras' | 'cancel' | null>(null)
-  const [amount, setAmount] = useState('')
+  const [open, setOpen] = useState<StepKey | 'address' | 'extras' | 'cancel' | null>(startWithPayment && current === 'paid' ? 'paid' : null)
+  const firstAmount = String(flow.depositRequired > 0 ? Math.min(flow.depositRequired, money.outstanding) : money.outstanding)
+  const [amount, setAmount] = useState(startWithPayment ? firstAmount : '')
   const [note, setNote] = useState('')
   const [channel, setChannel] = useState<PaymentChannel | ''>('')
   const [refundChannel, setRefundChannel] = useState<PaymentChannel | ''>(() => flow.payments.findLast((payment) => payment.amount > 0)?.channel ?? '')
@@ -142,7 +145,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   }
   const openStep = (key: StepKey) => {
     setOpen(key)
-    if (key === 'paid') setAmount(String(flow.depositRequired > 0 ? Math.min(flow.depositRequired, money.outstanding) : money.outstanding))
+    if (key === 'paid') setAmount(firstAmount)
     if (key === 'balance') setAmount(String(money.outstanding))
     setNote('')
     setChannel('')
@@ -269,6 +272,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
       : currentBlockers.some((blocker) => blocker === 'balance' || blocker === 'payment') ? { label: t('pay.add'), icon: <Wallet size={18} />, run: () => openStep('paid') }
         // The delivery was already chosen in the order form, so it only needs a yes. Both of these can be undone.
         : current === 'shipMethod' ? { label: t('steps.confirm.shipMethod'), icon: <Check size={18} />, title: doneNote('shipMethod'), run: () => void save({ step: 'shipMethod' }), change: () => openStep('shipMethod') }
+          : current === 'packed' && currentBlockers.length === 0 && packsInOneTap(order, flow) ? { label: t('steps.confirm.packed'), icon: STEP_ICONS.packed, run: () => void save({ step: 'packed' }) }
           : current === 'closed' && order.profitAmount !== null ? { label: t('steps.confirm.closed'), icon: STEP_ICONS.closed, run: () => void save({ step: 'closed' }) }
             : { label: t(`steps.do.${current}`), icon: STEP_ICONS[current], run: () => openStep(current) }
 

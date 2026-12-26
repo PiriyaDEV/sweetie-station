@@ -1,14 +1,29 @@
 import jpeg from 'jpeg-js'
 import jsQR from 'jsqr'
+import { slipVerify } from 'promptparse/validate'
+import { parseTrueMoneySlipVerify } from 'thai-qr-payment/payload'
 
 // Thai bank transfer slips carry a "mini QR" for the banks' slip-verification service.
 // Its payload is EMV-style TLV; tag 00 holds sub-tag 00 = "000001" (the slip-verify API id).
 export function isSlipQr(text) {
   if (typeof text !== 'string' || text.length < 20 || text.length > 400) return false
-  const fields = readTlv(text)
-  const head = fields?.get('00')
-  if (!head) return false
-  return readTlv(head)?.get('00') === '000001'
+  if (readSlipQr(text)) return true
+  const head = readTlv(text)?.get('00')
+  return Boolean(head) && readTlv(head)?.get('00') === '000001'
+}
+
+/**
+ * What a slip QR says by itself: where the money came from and the transfer's reference number.
+ * promptparse reads bank slips and thai-qr-payment reads TrueMoney ones; both check the QR's checksum.
+ * This does not prove that the money arrived, and the QR holds no amount. Null when it cannot be read.
+ */
+export function readSlipQr(text) {
+  if (typeof text !== 'string') return null
+  const bank = slipVerify(text)
+  if (bank?.transRef) return { source: 'bank', bank: String(bank.sendingBank ?? '').slice(0, 10), transRef: String(bank.transRef).slice(0, 80) }
+  const wallet = parseTrueMoneySlipVerify(text)
+  if (wallet?.transactionId) return { source: 'truemoney', bank: 'truemoney', transRef: String(wallet.transactionId).slice(0, 80) }
+  return null
 }
 
 function readTlv(text) {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { getDatabase } from '@netlify/database'
-import { allocateFifo, settleOrder, stepRank, usesLots } from './order-flow.mjs'
+import { allocateFifo, keepUnseenPayments, settleOrder, stepRank, usesLots } from './order-flow.mjs'
 
 let testAdapter
 let cachedPool
@@ -191,8 +191,8 @@ export function restockLotsFor(settled, now) {
     })
 }
 
-export async function upsertOrder(sheetId, order, isUpdate = false) {
-  if (testAdapter) return testAdapter.upsertOrder(sheetId, order, isUpdate)
+export async function upsertOrder(sheetId, order, isUpdate = false, knownPaymentIds = undefined) {
+  if (testAdapter) return testAdapter.upsertOrder(sheetId, order, isUpdate, knownPaymentIds)
   const db = pool()
   const client = await db.connect()
   try {
@@ -204,7 +204,7 @@ export async function upsertOrder(sheetId, order, isUpdate = false) {
     const existingResult = await client.query('SELECT * FROM orders WHERE id = $1 AND sheet_id = $2 FOR UPDATE', [orderId, sheetId])
     const existing = existingResult.rows[0]
     if (existing?.flow?.cancelled) throw new OrderCancelledError()
-    const flow = order.flow ? { ...order.flow } : null
+    const flow = order.flow ? { ...keepUnseenPayments(existing?.flow, order.flow, knownPaymentIds) } : null
     if (flow && existing?.flow?.legacyStock) flow.legacyStock = true
     const now = Date.now()
 

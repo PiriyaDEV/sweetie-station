@@ -237,13 +237,10 @@ async function createCaptionedImage(imageUrl: string, spec: RenderSpec) {
       }
       context.translate(width / 2, height / 2)
       if (watermarkOrientation === 'diagonal') context.rotate(-Math.PI / 4)
-      context.fillStyle = 'rgba(255, 255, 255, 0.76)'
-      context.strokeStyle = 'rgba(0, 0, 0, 0.44)'
-      context.lineWidth = Math.max(1, Math.round(watermarkFont * 0.08))
+      context.fillStyle = '#fff'
       context.textAlign = 'center'
       context.textBaseline = 'middle'
       for (const x of [-width * 0.3, 0, width * 0.3]) {
-        context.strokeText(watermarkText, x, 0)
         context.fillText(watermarkText, x, 0)
       }
       context.restore()

@@ -4,8 +4,8 @@ import test from 'node:test'
 import { createMemoryDatabaseAdapter } from './helpers/memory-database.mjs'
 import { listOpenFlowOrdersForCustomer, setDatabaseAdapterForTests } from '../netlify/lib/database.mjs'
 import { checkSlipMessage } from '../netlify/lib/slip-check.mjs'
-import { findSlipQr } from '../netlify/lib/slip.mjs'
-import { resetThaiPostTokenForTests, trackShippedParcels } from '../netlify/lib/thailand-post.mjs'
+import { findSlipQr, isSlipQr, readSlipQr } from '../netlify/lib/slip.mjs'
+import { barcodesFromHook, resetThaiPostTokenForTests, subscribeShippedParcels, trackShippedParcels } from '../netlify/lib/thailand-post.mjs'
 
 // The QR holds made-up data in the bank slip format.
 const image = new Uint8Array(await readFile(new URL('./fixtures/fake-slip-qr.jpg', import.meta.url)))
@@ -77,4 +77,51 @@ test('a delivered parcel closes a paid order but not one that still owes money',
   assert.equal(order('owes').flow.step, 'shipped')
   assert.equal(adapter.state.parcels.get('EX123456789TH').status, '501')
   assert.deepEqual(await trackShippedParcels({ apiToken: '', fetchImpl }), { checked: 0, closed: 0, configured: false })
+})
+
+test('a slip QR names its bank or wallet and reference without any paid service', () => {
+  const bank = '00410006000001010301402202026122612345678TEST5102TH9104ED53'
+  const wallet = '00490002010102010203P2P0314500123456789010408261220269104cb18'
+  assert.deepEqual(readSlipQr(bank), { source: 'bank', bank: '014', transRef: '2026122612345678TEST' })
+  assert.deepEqual(readSlipQr(wallet), { source: 'truemoney', bank: 'truemoney', transRef: '50012345678901' })
+  assert.ok(isSlipQr(bank) && isSlipQr(wallet))
+  assert.equal(readSlipQr(bank.replace('TEST', 'FAKE')), null)
+  assert.equal(readSlipQr('https://example.com'), null)
+})
+
+test('without a slip service, the same slip sent again is pointed out and nothing is paid', async () => {
+  const { send, order } = await setup([{ id: 'a', price: 500, flow: flow() }])
+  const readQr = () => '00410006000001010301402202026122612345678TEST5102TH9104ED53'
+  const options = { env: {}, readImage: async () => image, readQr }
+  const first = await checkSlipMessage(await send('m1'), options)
+  assert.deepEqual([first.status, first.bank, first.transRef], ['unchecked', '014', '2026122612345678TEST'])
+  assert.equal((await checkSlipMessage(await send('m2'), options)).status, 'repeated')
+  assert.equal(order('a').flow.payments.length, 0)
+  // Once SlipOK is set up, a slip seen earlier can still be checked and paid.
+  const paid = await checkSlipMessage(await send('m3'), { ...options, env, fetchImpl: slipOk(order('a').depositTotal, '2026122612345678TEST') })
+  assert.equal(paid.status, 'paid')
+})
+
+test('a Thailand Post call refreshes only our parcels, from the real API, and each is subscribed once', async () => {
+  const shipped = flow({ step: 'shipped', shipFee: 0, payments: [{ id: 'p', amount: 500, at: 1, note: '' }] })
+  const { order } = await setup([{ id: 'a', price: 500, trackingNo: 'EX123456789TH', flow: shipped }, { id: 'b', price: 500, trackingNo: 'EX987654321TH', flow: shipped }])
+  resetThaiPostTokenForTests()
+  const asked = []
+  let status = '201'
+  const fetchImpl = async (url, options) => {
+    if (url.endsWith('/token')) return reply({ token: 't', expire: '2099-01-01 00:00:00' })
+    const { barcode } = JSON.parse(options.body)
+    asked.push([url.endsWith('/hook') ? 'hook' : 'track', ...barcode])
+    return reply(url.endsWith('/hook') ? { status: true } : { response: { items: Object.fromEntries(barcode.map((code) => [code, [{ status }]])) } })
+  }
+  const only = barcodesFromHook({ items: [{ barcode: 'ex123456789th', status: '501' }, { barcode: 'EX000000000TH', status: '501' }, { barcode: 'x' }, null] })
+  assert.deepEqual(only, ['EX123456789TH', 'EX000000000TH'])
+  await trackShippedParcels({ apiToken: 'x', fetchImpl, only })
+  assert.equal(order('a').flow.step, 'shipped', 'a claimed delivery alone closes nothing')
+  status = '501'
+  assert.equal((await subscribeShippedParcels({ apiToken: 'x', fetchImpl })).subscribed, 2)
+  assert.equal((await subscribeShippedParcels({ apiToken: 'x', fetchImpl })).subscribed, 0)
+  await trackShippedParcels({ apiToken: 'x', fetchImpl, only })
+  assert.deepEqual([order('a').flow.step, order('b').flow.step], ['closed', 'shipped'])
+  assert.deepEqual(asked, [['track', 'EX123456789TH'], ['hook', 'EX123456789TH', 'EX987654321TH'], ['track', 'EX123456789TH']])
 })

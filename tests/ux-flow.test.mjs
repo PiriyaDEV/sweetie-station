@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { cleanTrackingNo, trackingProblem } from '../src/customerMessages.ts'
-import { currentStep, foldedSteps, looksLikeAddress } from '../src/orderFlow.ts'
+import { currentStep, foldedSteps, latestAddress, looksLikeAddress, packsInOneTap } from '../src/orderFlow.ts'
 
 function order({ flow = {}, fulfillment = 'preorder' } = {}) {
   return {
@@ -42,4 +42,21 @@ test('the step that can be undone never folds away', () => {
 test('a message with a phone number and a postcode is taken for an address', () => {
   assert.equal(looksLikeAddress('พลอย ใจดี\n99/1 ถ.สุขุมวิท แขวงคลองเตย กรุงเทพ 10110\nโทร 081-234-5678'), true)
   for (const text of ['โทรกลับ 081-234-5678 นะคะ', 'ราคา 10110 บาทใช่ไหมคะ', 'สวัสดีค่ะ']) assert.equal(looksLikeAddress(text), false, text)
+})
+
+test('a new order from a chat takes the newest address the customer typed', () => {
+  const say = (text, sender = 'customer', extra = {}) => ({ sender, type: 'text', text, ...extra })
+  const older = say('พลอย ใจดี\n99/1 ถ.สุขุมวิท แขวงคลองเตย กรุงเทพ 10110\nโทร 081-234-5678')
+  const newer = say('พลอย ใจดี\n12/3 ถ.ลาดพร้าว แขวงจอมพล กรุงเทพ 10900\nโทร 081-234-5678')
+  assert.match(latestAddress([older, newer, say('ขอบคุณค่ะ')]).text, /ลาดพร้าว/)
+  assert.match(latestAddress([older, { ...newer, unsent: true }, { ...newer, sender: 'admin' }]).text, /สุขุมวิท/)
+  assert.equal(latestAddress([say('สวัสดีค่ะ')]), null)
+})
+
+test('only a single piece without gift wrap is packed in one tap', () => {
+  assert.equal(packsInOneTap(order()), true)
+  assert.equal(packsInOneTap(order({ flow: { giftWrap: true } })), false)
+  const two = order()
+  two.lines[0].quantity = 2
+  assert.equal(packsInOneTap(two), false)
 })
