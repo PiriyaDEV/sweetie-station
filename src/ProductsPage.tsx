@@ -100,6 +100,8 @@ export function ProductDialog({ product, tab, initial, onClose, onSave, onDelete
     event.preventDefault()
     if (saving) return
     if (!draft.isPreorder && !draft.isReady) { setError(t('stock.tagRequired')); return }
+    // A blank price would be sold at ฿0 and count as fully paid.
+    if (draft.isReady && !(Number(draft.price) > 0)) { setError(t('stock.readyPriceRequired')); return }
     setSaving(true)
     setError('')
     try {
@@ -161,7 +163,7 @@ export function ProductDialog({ product, tab, initial, onClose, onSave, onDelete
 
         {draft.isReady && <section className="stock-section ready">
           <h3><Package size={16} aria-hidden="true" />{t('fulfillment.ready')}</h3>
-          <label><span className="field-label">{t('stock.readyPrice')}</span><input inputMode="decimal" value={draft.price} onChange={(event) => update('price', decimal(event.target.value))} /></label>
+          <label><span className="field-label">{t('stock.readyPrice')} <span className="required-star">*</span></span><input inputMode="decimal" value={draft.price} onChange={(event) => update('price', decimal(event.target.value))} required /></label>
           {product && <>
             <div className="lot-head"><strong>{t('lot.title')}</strong><span className="num">{t('stock.inStock', { count: product.stock })}</span></div>
             {product.lots.length === 0 ? <p className="stock-hint">{t('lot.empty')}</p> : <ul className="lot-list">
@@ -238,6 +240,7 @@ function LotDialog({ products, productId, onClose, onSave, onNewProduct }: {
     if (saving) return
     if (!product) { setError(t('lot.pickProduct')); return }
     if (thb === null) { setError(t('lot.costRequired')); return }
+    if (!(Number(salePrice) > 0)) { setError(t('stock.readyPriceRequired')); return }
     setSaving(true)
     setError('')
     const [year, month, date] = day.split('-').map(Number)
@@ -268,7 +271,7 @@ function LotDialog({ products, productId, onClose, onSave, onNewProduct }: {
           <label><span className="field-label">{t('createOrder.exchangeRate')}</span><input inputMode="decimal" value={rate} onChange={(event) => setRate(decimal(event.target.value))} /></label>
           <label><span className="field-label">{t('lot.costTHB')} <span className="required-star">*</span></span><input inputMode="decimal" value={thbEdited ? costTHB : autoTHB === null ? '' : String(autoTHB)} placeholder={t('lot.autoHint')} onChange={(event) => { setThbEdited(true); setCostTHB(decimal(event.target.value)) }} /></label>
           <label><span className="field-label">{t('lot.chinaShip')}</span><input inputMode="decimal" value={chinaShip} onChange={(event) => setChinaShip(decimal(event.target.value))} /></label>
-          <label><span className="field-label">{t('stock.readyPrice')}</span><input inputMode="decimal" value={salePrice} onChange={(event) => setSalePrice(decimal(event.target.value))} /></label>
+          <label><span className="field-label">{t('stock.readyPrice')} <span className="required-star">*</span></span><input inputMode="decimal" value={salePrice} onChange={(event) => setSalePrice(decimal(event.target.value))} required /></label>
           <label><span className="field-label">{t('lot.receivedAt')}</span><input type="date" value={day} onChange={(event) => setDay(event.target.value)} required /></label>
           <label><span className="field-label">{t('stock.note')}</span><input value={note} maxLength={300} onChange={(event) => setNote(event.target.value)} /></label>
         </div>

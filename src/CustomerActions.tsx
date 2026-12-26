@@ -49,12 +49,13 @@ function SendMessageSheet({ title, name, initialText, lineUserId, onClose, onSen
   )
 }
 
+export type CustomerMessage = 'payment' | 'tracking'
+
 /** Chat, payment reminder and tracking number shortcuts on an order. */
-export function CustomerActions({ order, onNotice }: { order: SheetOrder; onNotice: (message: string) => void }) {
+export function CustomerActions({ order, sheet, onSheet: setSheet, onNotice }: { order: SheetOrder; sheet: CustomerMessage | null; onSheet: (sheet: CustomerMessage | null) => void; onNotice: (message: string) => void }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const contact = useLineContactByName(order.lineName, order.lineUserId)
-  const [sheet, setSheet] = useState<'payment' | 'tracking' | null>(null)
   const chatId = order.lineUserId || contact?.lineUserId
   if (!chatId) return null
   // An order matched to a chat only by name may be someone else's, so ready-made messages need the saved LINE account.

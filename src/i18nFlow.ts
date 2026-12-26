@@ -54,7 +54,7 @@ const en = {
   gift: { label: 'Gift wrap', free: 'free', short: 'gift wrap', done: 'Gift wrapped' },
   address: {
     title: 'Delivery address', name: 'Name', phone: 'Phone', text: 'Address', add: 'Add address', edit: 'Edit', save: 'Save address',
-    missing: 'No address yet.', chatTip: 'Tip: long-press a customer message in the chat to set it as the address.',
+    missing: 'No address yet.', chatTip: 'Tip: tap ⋯ next to a customer message in the chat to set it as the address.',
     fromChat: 'Set as delivery address', setFromMessage: 'Set as delivery address', checkParsed: 'Check the name, phone and address taken from the message.',
     forOrders: 'Use for orders', noOpenOrders: 'No open orders. The address will be saved for the next order.', replaces: 'replaces address',
     remembered: 'The address is also saved to this customer for their next order.', saveToOrders: 'Save to {{count}} orders', saveToOrders_one: 'Save to 1 order',
@@ -110,7 +110,7 @@ const th: typeof en = {
   },
   orderForm: {
     moneyShipping: 'เงินและการจัดส่ง', moneyHint: 'ส่วนลด มัดจำ วิธีส่ง และที่อยู่',
-    noDeposit: 'ไม่มีมัดจำ', firstPayment: 'รับเงินแล้ว (฿)', addressLater: 'ใส่ที่อยู่ทีหลังได้ หรือกดค้างที่ข้อความลูกค้าในแชท ต้องมีที่อยู่ก่อนสั่งของ',
+    noDeposit: 'ไม่มีมัดจำ', firstPayment: 'รับเงินแล้ว (฿)', addressLater: 'ใส่ที่อยู่ทีหลังได้ หรือตั้งจากข้อความลูกค้าในแชท ต้องมีที่อยู่ก่อนสั่งของ',
     findItem: 'ค้นหาในสต็อก หรือพิมพ์ชื่อสินค้าใหม่', newItem: 'สินค้าใหม่ (ไม่อยู่ในสต็อก)', newItemNamed: 'เพิ่ม “{{name}}” เป็นสินค้าใหม่', changeItem: 'เปลี่ยน', itemRequired: 'เลือกสินค้าก่อนไปต่อ', itemRequiredOrRemove: 'เลือกสินค้า หรือลบรายการนี้ออก', pickFromStock: 'เลือกจากสต็อก',
     fromStockReady: 'พร้อมส่ง: ตัดจากสต็อก ล็อตเก่าสุดก่อน', fromStockPreorder: 'Pre-order: ใส่ต้นทุนจริงตอนสั่งของ',
     costFromStock: 'ต้นทุนดึงจากล็อตในสต็อก', costLater: 'ต้นทุนจริงใส่ตอนขั้น “สั่งของ”', roughProfit: 'กำไรคร่าวๆ',
@@ -137,7 +137,7 @@ const th: typeof en = {
   gift: { label: 'ห่อของขวัญ', free: 'ฟรี', short: 'ห่อของขวัญ', done: 'ห่อของขวัญแล้ว' },
   address: {
     title: 'ที่อยู่จัดส่ง', name: 'ชื่อผู้รับ', phone: 'เบอร์โทร', text: 'ที่อยู่', add: 'เพิ่มที่อยู่', edit: 'แก้ไข', save: 'บันทึกที่อยู่',
-    missing: 'ยังไม่มีที่อยู่', chatTip: 'กดค้างที่ข้อความลูกค้าในแชท เพื่อตั้งเป็นที่อยู่ได้เลย',
+    missing: 'ยังไม่มีที่อยู่', chatTip: 'กด ⋯ ข้างข้อความลูกค้าในแชท เพื่อตั้งเป็นที่อยู่ได้เลย',
     fromChat: 'ตั้งเป็นที่อยู่จัดส่ง', setFromMessage: 'ตั้งเป็นที่อยู่จัดส่ง', checkParsed: 'เช็คชื่อ เบอร์ และที่อยู่ที่ดึงจากข้อความ',
     forOrders: 'ใช้กับออเดอร์', noOpenOrders: 'ไม่มีออเดอร์ที่ยังไม่ส่ง จะบันทึกไว้ใช้กับออเดอร์ถัดไป', replaces: 'แทนที่อยู่เดิม',
     remembered: 'ที่อยู่จะบันทึกไว้กับลูกค้าคนนี้ ใช้กับออเดอร์ถัดไปด้วย', saveToOrders: 'บันทึกให้ {{count}} ออเดอร์', saveToOrders_one: 'บันทึกให้ 1 ออเดอร์',

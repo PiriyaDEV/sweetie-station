@@ -14,6 +14,23 @@ export function thaiPostUrl(trackingNo: string) {
   return THAI_POST_BARCODE.test(code) ? `https://track.thailandpost.co.th/?trackNumber=${code}` : ''
 }
 
+/**
+ * Cleans a typed or pasted tracking number. Thai Post numbers lose their spaces and become upper case.
+ * An order sent in several parcels can hold several numbers, separated by commas or spaces.
+ */
+export function cleanTrackingNo(value: string) {
+  const joined = value.replace(/\s+/g, '').toUpperCase()
+  if (THAI_POST_BARCODE.test(joined)) return joined
+  return value.split(/[\s,;]+/).filter(Boolean).map((part) => THAI_POST_BARCODE.test(part.toUpperCase()) ? part.toUpperCase() : part).join(', ')
+}
+
+/** 'invalid' cannot be a tracking number; 'notThaiPost' may be another courier's, so it is only worth a second look. */
+export function trackingProblem(value: string): 'invalid' | 'notThaiPost' | null {
+  const numbers = cleanTrackingNo(value).split(', ').filter(Boolean)
+  if (numbers.length === 0 || numbers.some((number) => !/^[A-Za-z0-9-]{8,40}$/.test(number) || (number.match(/\d/g) ?? []).length < 6)) return 'invalid'
+  return numbers.every((number) => THAI_POST_BARCODE.test(number)) ? null : 'notThaiPost'
+}
+
 function itemNames(order: SheetOrder) {
   return order.lines.map((line) => line.itemName).filter(Boolean).join(', ')
 }

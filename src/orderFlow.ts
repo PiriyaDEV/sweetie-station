@@ -119,6 +119,16 @@ export function currentStep(order: SheetOrder, flow = flowOf(order)): StepKey | 
   return stepsFor(order, flow).find((key) => !stepDone(order, key, flow)) ?? null
 }
 
+/**
+ * Finished steps that fold away. The latest one stays in view, and so does the stored step, which can still be undone.
+ * Payments are not stored steps, so right after one the stored step is an earlier one.
+ */
+export function foldedSteps(order: SheetOrder, flow = flowOf(order)): StepKey[] {
+  const current = currentStep(order, flow)
+  const done = stepsFor(order, flow).filter((key) => key !== current && stepDone(order, key, flow))
+  return done.filter((key, index) => index !== done.length - 1 && (key !== flow.step || key === 'ordered'))
+}
+
 /** What still stops a step from being done; empty when it can be done. */
 export type StepBlocker = 'address' | 'payment' | 'previous' | 'balance'
 
@@ -166,6 +176,12 @@ export function parseAddress(message: string) {
     }
   }
   return { name, phone, text: rest.join('\n') }
+}
+
+/** True for a message that holds a Thai phone number and a postcode, so it is most likely a delivery address. */
+export function looksLikeAddress(message: string) {
+  const { phone, text } = parseAddress(message)
+  return Boolean(phone) && text.length >= 15 && /(?<!\d)[1-9]\d{4}(?!\d)/.test(text)
 }
 
 export function newPaymentId() {

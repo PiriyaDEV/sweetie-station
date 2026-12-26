@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertTriangle, Ban, Check, ChevronDown, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, NotebookPen, PackageCheck, Pencil, Plane, Receipt, RotateCcw, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
+import { AlertTriangle, Ban, Check, ChevronDown, ClipboardCheck, Copy, Gift, LoaderCircle, MapPin, NotebookPen, PackageCheck, Pencil, Plane, Receipt, RotateCcw, SendHorizontal, ShoppingBag, Truck, Wallet, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { OrderAddress, OrderFlow, PaymentChannel, SheetOrder, ShipMethod } from './sheet'
 import { Dropdown } from './ui/Dropdown'
 import { confirmDelete } from './ui/confirm'
-import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, hasPreorder, newPaymentId, orderMoney, PAYMENT_CHANNELS, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
+import { currentStep, DEFAULT_EMS_FEE, estimatedProfit, flowOf, foldedSteps as foldedStepsOf, hasPreorder, newPaymentId, orderMoney, PAYMENT_CHANNELS, stepBefore, stepBlockers, stepDone, stepRank, stepsFor, type StepKey } from './orderFlow'
+import { cleanTrackingNo, trackingProblem } from './customerMessages'
 
 function formatBaht(value: number, language: string) {
   return new Intl.NumberFormat(language === 'th' ? 'th-TH' : 'en-US', { maximumFractionDigits: 2 }).format(value)
@@ -75,12 +76,14 @@ export function ShipMethodPicker({ method, fee, onChange }: { method: ShipMethod
   )
 }
 
-export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress, dock }: {
+export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactAddress, onSendTracking, dock }: {
   order: SheetOrder
   exchangeRate: number
   saving: boolean
   onSave: (next: SheetOrder) => Promise<boolean>
   onSaveContactAddress?: (address: OrderAddress) => void
+  /** Opens the message with the tracking number for checking; given only when the order has a LINE account and a number. */
+  onSendTracking?: () => void
   /** Bar at the bottom of the screen that holds the button for the current step. */
   dock?: HTMLElement | null
 }) {
@@ -109,6 +112,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   const [checked, setChecked] = useState<boolean[]>(() => order.lines.map(() => false))
   const [giftWrapped, setGiftWrapped] = useState(Boolean(flow.giftWrapped))
   const [tracking, setTracking] = useState(order.trackingNo ?? '')
+  const [trackingChecked, setTrackingChecked] = useState(false)
   const [address, setAddress] = useState<OrderAddress>(() => flow.address ?? { name: '', phone: '', text: '' })
   const [cancelReason, setCancelReason] = useState('')
   const [refund, setRefund] = useState(() => String(Math.max(0, money.paid)))
@@ -159,6 +163,9 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   const preorderIndexes = order.lines.map((line, index) => line.fulfillment !== 'ready' ? index : -1).filter((index) => index >= 0)
   const purchaseReady = preorderIndexes.every((index) => costs[index]?.trim()) && Number(rate) > 0
   const blockerText = (key: StepKey) => stepBlockers(order, key, flow).filter((blocker) => blocker !== 'previous').map((blocker) => t(`steps.block.${blocker}`, { amount: formatBaht(money.outstanding, language) }))
+
+  const trackingIssue = trackingProblem(tracking)
+  const showTrackingError = trackingChecked && Boolean(tracking.trim()) && trackingIssue === 'invalid'
 
   const doneNote = (key: StepKey): ReactNode => {
     switch (key) {
@@ -238,9 +245,9 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
         return <div className="progress-form">
           {flow.shipMethod === 'grab'
             ? <p>{t('steps.grabIntro')}</p>
-            : <label className="step-field"><span className="field-label">{t('steps.tracking')} <span className="required-star">*</span></span><input value={tracking} maxLength={120} autoFocus onChange={(event) => setTracking(event.target.value)} placeholder={t('progress.trackingPlaceholder')} /></label>}
+            : <label className="step-field"><span className="field-label">{t('steps.tracking')} <span className="required-star">*</span></span><input value={tracking} maxLength={120} autoFocus onChange={(event) => setTracking(event.target.value)} placeholder={t('progress.trackingPlaceholder')} autoCapitalize="characters" autoComplete="off" aria-invalid={showTrackingError} aria-describedby={trackingIssue ? 'tracking-hint' : undefined} onBlur={() => setTrackingChecked(true)} />{showTrackingError ? <small id="tracking-hint" className="form-error" role="alert">{t('tracking.invalid')}</small> : trackingIssue === 'notThaiPost' && <small id="tracking-hint">{t('tracking.notThaiPost')}</small>}</label>}
           {flow.shipMethod !== 'grab' && <MoneyField label={t('extras.postCost')} value={postCost} onChange={setPostCost} hint={t('extras.postCostHint')} />}
-          {actions(t('steps.confirm.shipped'), () => void save({ step: 'shipped', postCost: flow.shipMethod === 'grab' ? flow.postCost : postCostValue }, { trackingNo: tracking.trim() }), flow.shipMethod !== 'grab' && !tracking.trim())}
+          {actions(t('steps.confirm.shipped'), () => void save({ step: 'shipped', postCost: flow.shipMethod === 'grab' ? flow.postCost : postCostValue }, { trackingNo: flow.shipMethod === 'grab' ? tracking.trim() : cleanTrackingNo(tracking) }), flow.shipMethod !== 'grab' && trackingIssue === 'invalid')}
         </div>
       case 'closed':
         return <div className="progress-form">
@@ -253,16 +260,17 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
   }
 
   // Finished steps fold away, except the latest one, which can still be undone.
-  const doneSteps = steps.filter((key) => key !== current && stepDone(order, key, flow))
-  const latestDone = doneSteps.includes(flow.step) ? flow.step : doneSteps.at(-1)
-  const foldedSteps = doneSteps.filter((key) => key !== latestDone)
+  const foldedSteps = foldedStepsOf(order, flow)
   const shownSteps = showDone ? steps : steps.filter((key) => !foldedSteps.includes(key))
 
   const currentBlockers = current ? stepBlockers(order, current, flow) : []
-  const nextAction = !current ? null
+  const nextAction: { label: string; icon: ReactNode; run: () => void; title?: ReactNode; change?: () => void } | null = !current ? null
     : currentBlockers.includes('address') ? { label: t('address.add'), icon: <MapPin size={18} />, run: () => { setAddress(flow.address ?? { name: '', phone: '', text: '' }); setOpen('address') } }
       : currentBlockers.some((blocker) => blocker === 'balance' || blocker === 'payment') ? { label: t('pay.add'), icon: <Wallet size={18} />, run: () => openStep('paid') }
-        : { label: t(`steps.do.${current}`), icon: STEP_ICONS[current], run: () => openStep(current) }
+        // The delivery was already chosen in the order form, so it only needs a yes. Both of these can be undone.
+        : current === 'shipMethod' ? { label: t('steps.confirm.shipMethod'), icon: <Check size={18} />, title: doneNote('shipMethod'), run: () => void save({ step: 'shipMethod' }), change: () => openStep('shipMethod') }
+          : current === 'closed' && order.profitAmount !== null ? { label: t('steps.confirm.closed'), icon: STEP_ICONS.closed, run: () => void save({ step: 'closed' }) }
+            : { label: t(`steps.do.${current}`), icon: STEP_ICONS[current], run: () => openStep(current) }
 
   if (flow.cancelled) {
     return (
@@ -295,6 +303,7 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
                 <div className="order-progress-body">
                   <span className="order-progress-title">{t(`steps.${key}`)}</span>
                   {done && <span className="progress-note">{doneNote(key)}{canUndo && <button type="button" className="progress-undo" disabled={saving} onClick={() => void save({ step: stepBefore(flow.step) })}><RotateCcw size={12} />{key === 'closed' ? t('steps.reopen') : t('progress.undo')}</button>}</span>}
+                  {key === 'shipped' && done && flow.step === 'shipped' && onSendTracking && <button type="button" className="btn btn-outline btn-sm step-send-tracking" onClick={onSendTracking}><SendHorizontal size={15} />{t('tracking.sendToCustomer')}</button>}
                   {isCurrent && body(key)}
                 </div>
               </li>
@@ -387,7 +396,8 @@ export function OrderSteps({ order, exchangeRate, saving, onSave, onSaveContactA
 
       {dock && nextAction && open === null && createPortal(
         <div className="order-dock">
-          <span><small>{t('steps.next')}</small><strong>{t(`steps.${current!}`)}</strong></span>
+          <span><small>{t('steps.next')}</small><strong>{nextAction.title ?? t(`steps.${current!}`)}</strong></span>
+          {nextAction.change && <button type="button" className="btn btn-ghost order-dock-change" disabled={saving} onClick={nextAction.change}>{t('createOrder.changeAccount')}</button>}
           <button type="button" className="btn btn-primary" disabled={saving} onClick={nextAction.run}>{nextAction.icon}{nextAction.label}</button>
         </div>,
         dock,
